@@ -87,3 +87,22 @@ API-verified ownership is stored locally. Stale workbook rows cannot restore a v
 Add `Tags` or `tags` to the metadata tab in Excel/Google Sheets. Headers are matched case-insensitively; the Tags column can be anywhere. `video_id` stays first. Use comma-separated keywords, e.g. `medical animation, human body, science explained`. These are YouTube keyword tags, separate from #hashtags in title/description. A blank Tags cell uses the destination channel's default tags. Duplicate tags are removed and oversized lists are trimmed to the YouTube tag-character budget, with a log message.
 
 The supplied Combined YouTube SEO workbook layout (`video_id, filename, title, description, Tags, thumbnail`) is supported directly. If Videos is absent, the app detects a single metadata tab by its required headers instead of creating an empty replacement. New master tabs include tags; existing master tabs without tags keep working. Metadata columns are preserved in their existing order. Select your supplied file in Local Excel mode and sync before uploading; this change applies to new uploads, not already published videos.
+
+
+## Multiple niches (YouTube)
+
+Channel Management offers All niches and individual niche filters. Add/edit a
+channel to select its niche or create a saved niche. Existing channels use Default,
+which retains the original workbook, video folder and upload history.
+
+Select a niche in Niche library settings, select its videos + thumbnails folder
+and Excel workbook, then Save this niche Excel / folder settings. Each niche
+needs its own folder and workbook. Google Sheets mode also stores a Sheet URL
+per niche. Selecting an individual channel filter loads that niche's settings.
+
+Start and Process Selected use the visible channels. All niches runs each
+selected niche sequentially with its own workbook, folder and database; a video
+never fans out to channels in another niche. New niches store local histories
+under niche_data/<id>/. Existing Default history stays in its original location.
+Changing a channel's niche selects the target niche's independent history; review
+its backlog before starting. Stop cancels the active job and remaining niches.

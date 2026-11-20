@@ -132,6 +132,7 @@ class BroadcastQueue:
             except Exception as error:
                 raise ValueError(f'Cannot read upload history for {channel.get("channel_name",identity)}: {error}. No uploads started.') from error
             self.channel_rows[identity]=rows
+            completed_count=0
             self.channel_schedules[identity]=[]
             # Read the whole schedule column, including videos absent from the
             # current disk library, just like the original uploader.
@@ -170,12 +171,12 @@ class BroadcastQueue:
                                   scheduled_time=row.get('schedual_time','') or result.get('scheduled_time',''),
                                   upload_time=row.get('upload_time','') or result.get('upload_time',''))
                     entry['pending'].pop(identity,None)
-                    self.log(f'Excel/Sheet history: already uploaded {video.stem} -> {channel.get("channel_name",identity)}')
-                elif status not in ('','pending','ready','uncertain'):
+                    completed_count+=1
+                elif status:
                     # Original uploader skips non-empty status rows. Do not erase
                     # their metadata or assume a completed upload is missing.
                     self.skip_rows.add((vid,identity))
-                    self.log(f'Skipping {video.stem} for {channel.get("channel_name",identity)}: status={status}')
+            self.log(f'{channel.get("channel_name",identity)}: {completed_count} completed library videos skipped; only blank-status rows are queued')
         # Clear only failures which prove that the API rejected the request.
         # Unknown network/interruption outcomes stay pending for safety, without a modal.
         for entry in self.state.values():
@@ -319,11 +320,18 @@ class BroadcastQueue:
             self.log("Library indexed and Sheet sync attempted; upload phase skipped.")
             return
         blocked_channels=set()
+        upload_attempted=False
         count=0
         for vid,video in files.items():
             if self.stop.is_set(): break
             info=infos[vid];entry=self.state[vid]
-            active={i:c for i,c in targets.items() if self.store.eligible(vid,i) and (vid,i) not in self.skip_rows}
+            # Match the original sheet queue: completed uploads are not work.
+            # In particular, never retry old thumbnails in the upload pass.
+            active={i:c for i,c in targets.items() if self.store.eligible(vid,i)
+                    and (vid,i) not in self.skip_rows
+                    and i not in blocked_channels
+                    and i not in entry['success']
+                    and i not in entry['pending']}
             if not active: continue
             needs_upload=any(i not in entry['success'] and i not in entry['pending'] for i in active)
             if needs_upload and max_videos is not None and count>=max_videos: continue
@@ -343,11 +351,21 @@ class BroadcastQueue:
                     if self.backend.is_channel_in_quota_cooldown(c['channel_id']):
                         self.log(f'Quota cooldown: {c.get("channel_name",identity)}; other destinations continue')
                         continue
+                    # One interval between actual uploads, including video boundaries.
+                    # Completed/skipped rows and the final upload add no idle wait.
+                    if upload_attempted and delay > 0:
+                        self.log(f'Waiting {delay / 60:g} min before next upload...')
+                        if self.stop.wait(delay):
+                            return
+                    if self.stop.is_set():
+                        return
                     if data is None:data=video.read_bytes()
                     requested=self.channel_rows.get(identity,{}).get(video.stem,{}).get('schedual_time','')
+                    self.log(f'CHANNEL: {c.get("channel_name",identity)} | VIDEO: {video.name}')
                     schedule=self.schedule(identity,requested)
                     entry['pending'][identity]={'started':datetime.now().isoformat(),'schedule':schedule}
                     self.save()
+                    upload_attempted=True
                     result=self.backend.upload_to_youtube(c,data,info,schedule)
                     if not result or not result.get('youtube_id'):
                         entry['pending'][identity]['error']=getattr(self.backend,'last_upload_error','Upload not confirmed')
@@ -368,5 +386,4 @@ class BroadcastQueue:
                             result['thumbnail_sha256']=image_hash;result.pop('thumbnail_error',None)
                         else:result['thumbnail_error']='Thumbnail failed; retry separately on next run'
                         self.save();self.mirror(video,info,identity,c,result)
-                if needs_upload and identity!=next(reversed(active)) and self.stop.wait(max(0,delay)):return
         self.log('Library run complete. Videos remain in their original folders for future channels.')

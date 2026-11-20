@@ -9,12 +9,31 @@ import os
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from tiktok_youtube_gui import TikTokYouTubeGUI
-from broadcast_queue import BroadcastQueue
+from process_runner import QueueProcess
 from library_store import LibraryStore
+from niche_profiles import NicheMixin
+from studio_layout import StudioLayout
 
 BASE = Path(__file__).resolve().parent
 
-class BroadcastGUI(TikTokYouTubeGUI):
+class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
+    def log(self, message, level='info'):
+        # Worker stdout carries plain text; restore the original GUI highlights.
+        import re
+        if level == 'info' and any(marker in message for marker in (
+                'CHANNEL:', 'Schedule ', 'Local time:', 'UTC time:',
+                'Upload started', 'Upload progress:', 'Uploaded successfully!',
+                'Uploaded to ', 'Verified destination channel:', 'Thumbnail set:')):
+            level = 'green'
+        if '\033[' not in message:
+            names = sorted({str(c.get('channel_name', '')).strip()
+                            for c in getattr(self, 'channels_config', {}).values()
+                            if c.get('channel_name')}, key=len, reverse=True)
+            if names:
+                pattern = r'(?<!\w)(' + '|'.join(re.escape(name) for name in names) + r')(?!\w)'
+                message = re.sub(pattern, lambda match: '\033[92m' + match.group(0) + '\033[0m', message)
+        super().log(message, level)
+
     def build_controls(self, parent):
         # Build exactly the original upload controls and their variables.
         super().build_controls(parent)
@@ -32,25 +51,28 @@ class BroadcastGUI(TikTokYouTubeGUI):
         self.uploaded_var = tk.StringVar(value=self.broadcast_config.get('uploaded',''))
         self.tiktok_var = tk.StringVar()
         self.use_sheets_var = tk.BooleanVar(value=True)
-        library = tk.LabelFrame(parent, text='Permanent shared library')
-        library.pack(fill='x', pady=5)
-        tk.Label(library, text='Videos stay here. Master tab: Videos. Upload history: library.sqlite3', wraplength=430).pack(anchor='w')
-        for label,variable in [('Videos + thumbnails folder (shared by all channels)',self.source_var)]:
-            row=tk.Frame(library);row.pack(fill='x',pady=3)
-            tk.Label(row,text=label).pack(anchor='w')
-            tk.Entry(row,textvariable=variable).pack(side='left',fill='x',expand=True)
-            tk.Button(row,text='Browse',command=lambda v=variable:self.browse_folder(v)).pack(side='right')
-        tk.Button(library,text='Save shared folder',command=self.save_shared_folder).pack(fill='x')
-        tk.Button(library,text='Sync library / Sheets (no video uploads)',command=self.sync_library_only).pack(fill='x')
-        tk.Button(library,text='Include existing videos for selected channels',command=self.include_existing).pack(fill='x')
-        tracking=tk.LabelFrame(library,text='Metadata and upload results')
+        host=getattr(self,'library_page',parent)
+        library = tk.LabelFrame(host, text='Videos & thumbnails',padx=12,pady=10)
+        library.pack(fill='x',pady=5)
+        tk.Label(library,text='Shared media folder for this niche').pack(anchor='w',pady=(0,6))
+        row=tk.Frame(library);row.pack(fill='x',pady=(0,8))
+        tk.Entry(row,textvariable=self.source_var,width=32).pack(side='left',fill='x',expand=True)
+        tk.Button(row,text='Browse',command=lambda:self.browse_folder(self.source_var)).pack(side='right',padx=(6,0))
+        actions=tk.Frame(library);actions.pack(anchor='w',pady=3)
+        tk.Button(actions,text='Save folder',command=self.save_shared_folder).pack(side='left',padx=(0,6))
+        tk.Button(actions,text='Sync library',command=self.sync_library_only).pack(side='left')
+        tk.Button(library,text='Include existing videos…',command=self.include_existing).pack(anchor='w',pady=(6,0))
+        tracking=tk.LabelFrame(host,text='Metadata & upload results',padx=12,pady=10)
         tracking.pack(fill='x',pady=5)
         self.tracking_mode=tk.StringVar(value=self.broadcast_config.get('tracking_mode','google'))
         self.excel_var=tk.StringVar(value=self.broadcast_config.get('excel_path',str(BASE/'VideoLibrary.xlsx')))
-        for label,value in [('Google Sheets','google'),('Local Excel (.xlsx)','excel')]:
-            tk.Radiobutton(tracking,text=label,variable=self.tracking_mode,value=value,command=self.save_tracking).pack(anchor='w')
-        tk.Entry(tracking,textvariable=self.excel_var).pack(fill='x')
-        tk.Button(tracking,text='Choose / create Excel workbook',command=self.browse_excel).pack(fill='x')
+        modes=tk.Frame(tracking);modes.pack(anchor='w',pady=(0,8))
+        for label,value in [('Google Sheets','google'),('Local Excel','excel')]:
+            tk.Radiobutton(modes,text=label,variable=self.tracking_mode,value=value,command=self.save_tracking).pack(side='left',padx=(0,10))
+        tk.Label(tracking,text='Excel workbook').pack(anchor='w')
+        tk.Entry(tracking,textvariable=self.excel_var,width=32).pack(fill='x',pady=(4,8))
+        tk.Button(tracking,text='Choose workbook…',command=self.browse_excel).pack(anchor='w')
+        self.install_niche_settings(host)
         self.ingest_requested=False
 
     def save_shared_folder(self):
@@ -62,6 +84,7 @@ class BroadcastGUI(TikTokYouTubeGUI):
         cfg=json.loads(path.read_text(encoding='utf-8-sig')) if path.exists() else {}
         cfg['source']=folder
         path.write_text(json.dumps(cfg,indent=2),encoding='utf-8')
+        self.save_niche_settings()
         self.log(f'Shared videos + thumbnails folder saved for all channels: {folder}')
 
     def save_tracking(self):
@@ -69,6 +92,7 @@ class BroadcastGUI(TikTokYouTubeGUI):
         cfg=json.loads(path.read_text(encoding='utf-8-sig')) if path.exists() else {}
         cfg.update(tracking_mode=self.tracking_mode.get(),excel_path=self.excel_var.get().strip())
         path.write_text(json.dumps(cfg,indent=2),encoding='utf-8')
+        self.save_niche_settings()
         if self.uploader and self.tracking_mode.get()=='excel':self.uploader.sheets_client=None
 
     def browse_excel(self):
@@ -81,21 +105,31 @@ class BroadcastGUI(TikTokYouTubeGUI):
     def include_existing(self):
         if self.is_running:return
         from tiktok_youtube_gui import ChannelSelectionDialog
-        result=ChannelSelectionDialog(self.root,self.channels_config).show()
+        result=ChannelSelectionDialog(self.root,self.visible_channels()).show()
         if not result:return
         store=LibraryStore(BASE/'library.sqlite3',BASE/'broadcast_state.json')
         for key in result['channels']:
             c=self.channels_config[key]
+            state=self.niche_state_path(c.get('niche_id','default'))
+            store=LibraryStore(state.with_name('library.sqlite3'),state)
             identity=c.get('youtube_channel_id') or c.get('channel_id') or key
             store.register(identity,c.get('channel_name',identity),'all')
             store.sync_policy(identity,'all')
         self.log('Selected channels now include all existing library videos. Successful uploads will still be skipped.')
 
     def refresh_all_data(self):
-        store=LibraryStore(BASE/'library.sqlite3',BASE/'broadcast_state.json')
-        with store.connect() as db:
-            videos=db.execute('SELECT COUNT(*) FROM videos').fetchone()[0]
-            uploads=db.execute("SELECT COUNT(*) FROM uploads WHERE status='success'").fetchone()[0]
+        self.ensure_niches()
+        visible=self.visible_channels()
+        keys={c.get('niche_id','default') for c in visible.values()}
+        videos=uploads=0
+        for key in keys:
+            state=self.niche_state_path(key)
+            store=LibraryStore(state.with_name('library.sqlite3'),state)
+            with store.connect() as db:
+                videos+=db.execute('SELECT COUNT(*) FROM videos').fetchone()[0]
+                identities=[c.get('youtube_channel_id') or c.get('channel_id') or k for k,c in visible.items() if c.get('niche_id','default')==key]
+                if identities:
+                    uploads+=db.execute("SELECT COUNT(*) FROM uploads WHERE status='success' AND channel IN ("+','.join('?' for _ in identities)+")",identities).fetchone()[0]
         self.stat_labels['Videos'].config(text=str(videos))
         self.stat_labels['Uploaded'].config(text=str(uploads))
         self.stat_labels['Channels'].config(text=str(sum(bool(c.get('enabled',True)) for c in self.channels_config.values())))
@@ -117,7 +151,7 @@ class BroadcastGUI(TikTokYouTubeGUI):
         from tiktok_youtube_gui import ChannelSelectionDialog
         if self.is_running:
             return
-        result = ChannelSelectionDialog(self.root, self.channels_config).show()
+        result = ChannelSelectionDialog(self.root, self.visible_channels()).show()
         if result:
             self._selected_targets = set(result['channels'])
             self._one_video = result['mode'] == 'single'
@@ -125,6 +159,15 @@ class BroadcastGUI(TikTokYouTubeGUI):
 
     def refresh_channels(self):
         super().refresh_channels()
+        if hasattr(self,'niche_filter') and self.niche_filter.get()!='All niches':
+            visible={c.get('channel_name') for c in self.visible_channels().values()}
+            for item in self.tree.get_children():
+                if self.tree.item(item)['values'][1] not in visible:self.tree.delete(item)
+        if hasattr(self,'niches'):
+            by_name={c.get('channel_name'):self.niches.get(c.get('niche_id'),{}).get('name','Default') for c in self.channels_config.values()}
+            for item in self.tree.get_children():
+                values=list(self.tree.item(item)['values'])[:4]
+                self.tree.item(item,values=values+[by_name.get(values[1],'Default')])
         if not hasattr(self, 'broadcast_choices'):
             return
         previous = {key: var.get() for key, var in self.channel_flags.items()}
@@ -248,7 +291,7 @@ class BroadcastGUI(TikTokYouTubeGUI):
             src, dst = Path(source).resolve(), Path(uploaded).resolve()
             if not src.is_dir():
                 raise ValueError('Source folder does not exist')
-            channels = {k: dict(v) for k, v in self.channels_config.items() if v.get('enabled', True) and (self._selected_targets is None or k in self._selected_targets)}
+            channels = {k: dict(v) for k, v in self.visible_channels().items() if v.get('enabled', True) and (self._selected_targets is None or k in self._selected_targets)}
             if not channels:
                 raise ValueError('Enable at least one channel in channel settings')
         except ValueError as error:
@@ -257,6 +300,8 @@ class BroadcastGUI(TikTokYouTubeGUI):
         store=LibraryStore(BASE / 'library.sqlite3', BASE / 'broadcast_state.json')
         for key,c in channels.items():
             identity=c.get('youtube_channel_id') or c.get('channel_id') or key
+            state=self.niche_state_path(c.get('niche_id','default'));state.parent.mkdir(parents=True,exist_ok=True)
+            store=LibraryStore(state.with_name('library.sqlite3'),state)
             if not store.known(identity):
                 history=store.load_state()
                 if any(identity in e['success'] or identity in e['pending'] for e in history.values()):
@@ -295,7 +340,7 @@ class BroadcastGUI(TikTokYouTubeGUI):
         self.uploader.schedule_gap_max_hours = cfg['schedule_gap_max_hours']
         self.uploader.schedule_gap_random_minutes = cfg['schedule_gap_random_minutes']
         self.uploader.fetch_hours_limit = cfg['fetch_hours_limit']
-        (BASE / 'broadcast_config.json').write_text(json.dumps({'source': self.source_var.get().strip(), 'uploaded': self.uploaded_var.get().strip(), 'tiktok_username': username, 'use_sheets': use_sheets, 'tracking_mode':self.tracking_mode.get(), 'excel_path':self.excel_var.get().strip()}, indent=2), encoding='utf-8')
+        (BASE / 'broadcast_config.json').write_text(json.dumps({**json.loads((BASE/'broadcast_config.json').read_text(encoding='utf-8-sig')), 'source': self.source_var.get().strip(), 'uploaded': self.uploaded_var.get().strip(), 'tiktok_username': username, 'use_sheets': use_sheets, 'tracking_mode':self.tracking_mode.get(), 'excel_path':self.excel_var.get().strip()}, indent=2), encoding='utf-8')
         self.broadcast_stop.clear()
         self.uploader.stop_requested = False
         self.is_running = True
@@ -304,27 +349,24 @@ class BroadcastGUI(TikTokYouTubeGUI):
         phase_mode = self.phase_mode.get()
         ingest_only=self.ingest_requested or phase_mode=='phase1'
         self.ingest_requested=False
+        self.queue_process = QueueProcess(self.broadcast_stop)
+        payload = dict(source=source, uploaded=uploaded, channels=channels, delay=delay,
+                       use_sheets=use_sheets, username=username,
+                       max_videos=1 if self._one_video else None,
+                       ingest_only=ingest_only, excel_path=excel_path)
+        try:jobs=self.niche_jobs(channels,payload)
+        except ValueError as error:
+            self.is_running=False;self.btn_start.config(state='normal');self.btn_stop.config(state='disabled')
+            messagebox.showerror('Niche settings',str(error));return
         def worker():
             try:
-                import contextlib
-                class LogStream:
-                    def write(stream, text):
-                        for line in text.splitlines():
-                            if line.strip():
-                                self.log(line)
-                    def flush(stream):
-                        pass
-                metadata = {}
-                if username:
-                    self.prepare_tiktok(source, uploaded, username)
-                    index_path = BASE / 'tiktok_downloads.json'
-                    if index_path.exists():
-                        index = json.loads(index_path.read_text(encoding='utf-8'))
-                        metadata = {f'tiktok_{key}.mp4': value.get('info', {}) for key, value in index.items() if isinstance(value, dict)}
-                with contextlib.redirect_stdout(LogStream()):
-                    BroadcastQueue(self.uploader, BASE / 'broadcast_state.json', self.log, self.broadcast_stop).run(source, uploaded, channels, delay, use_sheets=use_sheets, metadata=metadata, max_videos=1 if self._one_video else None, ingest_only=ingest_only, excel_path=excel_path)
+                for job in jobs:
+                    if self.broadcast_stop.is_set():break
+                    self.log(f"Niche: {job['niche_name']} | Excel: {job.get('excel_path')} | Folder: {job['source']}")
+                    self.queue_process.run(job, self.log)
             except Exception as error:
-                self.log(f'Queue stopped: {error}', 'error')
+                if not self.broadcast_stop.is_set():
+                    self.log(f'Queue stopped: {error}', 'error')
             finally:
                 self.root.after(0, self.finish_broadcast)
         self.automation_thread = threading.Thread(target=worker, daemon=True)
@@ -336,7 +378,7 @@ class BroadcastGUI(TikTokYouTubeGUI):
         self._closing = True
         self.stop_automation()
         self.btn_start.config(state='disabled')
-        self.status_label.config(text='Finishing current operation before closing...')
+        self.status_label.config(text='Cancelling upload and closing...')
         self._wait_until_closed()
 
     def _wait_until_closed(self):
@@ -365,9 +407,12 @@ class BroadcastGUI(TikTokYouTubeGUI):
         if self.broadcast_stop.is_set():
             return
         self.broadcast_stop.set()
+        runner = getattr(self, 'queue_process', None)
+        if runner:
+            runner.cancel()
         if self.is_running or (self.automation_thread and self.automation_thread.is_alive()):
-            self.status_label.config(text='Stopping after current operation...')
-            self.log('Stop requested. Current operation will finish and be recorded.')
+            self.status_label.config(text='Cancelling upload...')
+            self.log('Stop requested: cancelling active upload/network work now. Unconfirmed uploads remain protected from automatic retry.')
 
 if __name__ == '__main__':
     import msvcrt

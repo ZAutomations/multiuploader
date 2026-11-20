@@ -31,3 +31,6 @@ downloads/
 *.xlsx
 !templates/MultiUploader_Template.xlsx
 .uploader-*
+
+# Local niche upload histories
+niche_data/

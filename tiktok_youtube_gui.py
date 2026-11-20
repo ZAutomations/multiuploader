@@ -1155,7 +1155,7 @@ class TikTokYouTubeGUI:
             rb.pack(anchor=tk.W, pady=1)
 
         # Control buttons
-        btn_frame = tk.Frame(card, bg=self.card_bg)
+        btn_frame = tk.Frame(getattr(self,'studio_actions_parent',card), bg=self.card_bg)
         btn_frame.pack(fill=tk.X, padx=15, pady=(5, 8))
 
         self.btn_start = tk.Button(
@@ -1269,7 +1269,7 @@ class TikTokYouTubeGUI:
         btn_frame.pack(fill=tk.X, padx=20, pady=(0, 15))
 
         tk.Button(
-            btn_frame, text="🔄 Scan Credentials Folder",
+            getattr(self,"studio_utilities_parent",btn_frame), text="🔄 Scan Credentials Folder",
             command=self.scan_credentials, bg=self.accent, fg='white',
             relief=tk.FLAT, cursor='hand2', font=('Arial', 9, 'bold'), padx=15, pady=8
         ).pack(side=tk.LEFT, padx=(0, 5))
@@ -1299,7 +1299,7 @@ class TikTokYouTubeGUI:
         ).pack(side=tk.LEFT, padx=(0, 5))
 
         tk.Button(
-            btn_frame, text="🔄 Update yt-dlp",
+            getattr(self,"studio_utilities_parent",btn_frame), text="🔄 Update yt-dlp",
             command=self.update_ytdlp, bg='#3498db', fg='white',
             relief=tk.FLAT, cursor='hand2', font=('Arial', 9, 'bold'), padx=15, pady=8
         ).pack(side=tk.LEFT)
@@ -1954,6 +1954,8 @@ class TikTokYouTubeGUI:
         # Initialize fields
         update_source_fields()
 
+        niche_value = self.niche_field(scrollable_frame) if hasattr(self,"niche_field") else None
+
         def save_channel():
             # Generate unique channel ID (find highest number and increment)
             existing_numbers = []
@@ -2009,6 +2011,7 @@ class TikTokYouTubeGUI:
                     return
 
             # Save
+            if niche_value:channel_data["niche_id"]=niche_value()
             self.channels_config[channel_id] = channel_data
             self.save_channels()
 
@@ -2661,6 +2664,8 @@ class TikTokYouTubeGUI:
         ).grid(row=2, column=1, sticky='w', padx=(0, 10))
 
         # ===== SAVE/CANCEL BUTTONS =====
+        niche_value = self.niche_field(scrollable_frame,channel_data) if hasattr(self,"niche_field") else None
+
         def save_changes():
             # Validate character count
             desc_content = desc_text.get('1.0', tk.END).strip()
@@ -2671,6 +2676,7 @@ class TikTokYouTubeGUI:
                 )
                 return
 
+            if niche_value:channel_data["niche_id"]=niche_value()
             # Save basic fields
             for key, entry in entries.items():
                 channel_data[key] = entry.get()
