@@ -88,7 +88,18 @@ class NicheMixin:
         self.niche_settings_box=ttk.Combobox(bar,textvariable=self.niche_settings_var,state='readonly',values=[p['name'] for p in self.niches.values()]);self.niche_settings_box.pack(side='left',fill='x',expand=True,padx=(0,8))
         self.niche_settings_box.bind('<<ComboboxSelected>>',self.switch_niche)
         tk.Button(bar,text='Save niche',command=self.save_niche_settings).pack(side='right')
+        tk.Button(bar,text='Create new niche',command=self.create_library_niche).pack(side='right',padx=(0,6))
         self.load_niche_settings()
+
+    def create_library_niche(self):
+        thread=getattr(self,'automation_thread',None)
+        if self.is_running or (thread and thread.is_alive()):
+            messagebox.showwarning('Uploading','Stop the current run before creating or switching a niche.')
+            return
+        key=self.create_niche()
+        if key:
+            self.niche_settings_var.set(self.niches[key]['name'])
+            self.switch_niche()
 
     def load_niche_settings(self):
         profile=self.niches[self.active_niche]
