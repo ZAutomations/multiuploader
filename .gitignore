@@ -34,3 +34,7 @@ downloads/
 
 # Local niche upload histories
 niche_data/
+
+# Local source media and workbook cleanup reports
+/Videos/
+*.xlsx.cleanup-tmp.xlsx.inspect.ndjson

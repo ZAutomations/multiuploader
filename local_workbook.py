@@ -81,7 +81,13 @@ class LocalWorksheet:
     def append_row(self,values,**kwargs):
         def write(wb):
             ws=wb[self.title]
-            row=1 if ws.max_row==1 and all(c.value is None for c in ws[1]) else ws.max_row+1
+            # Excel counts formatted empty cells in max_row.
+            last_data_row = next(
+                (index for index, cells in enumerate(reversed(tuple(ws.values)))
+                 if any(value not in (None, "") for value in cells)),
+                ws.max_row,
+            )
+            row = ws.max_row - last_data_row + 1
             for col,value in enumerate(values,1):self.put(ws,row,col,value)
         self.book.operation(write,write=True)
 

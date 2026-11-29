@@ -13,8 +13,9 @@ FMT = '%d-%b-%Y %I:%M %p'
 HEADERS = ['video_id','filename','title','description','thumbnail','yt_video_url','youtube_id','upload_time','schedual_time','status','thumbnail_status','error']
 MASTER_HEADERS = ['video_id','filename','title','description','thumbnail','source_url','tags']
 
-def read_rows(ws):
-    rows = ws.get_all_values()
+def read_rows(ws, rows=None):
+    if rows is None:
+        rows = ws.get_all_values()
     if not rows:
         return {}
     headers=[str(h).strip().lower() for h in rows[0]]
@@ -115,8 +116,8 @@ class BroadcastQueue:
         try:
             tab = self.store.known(identity)[2]
             ws = self.worksheet(tab,HEADERS)
-            thumb = 'set' if result.get('thumbnail_sha256') else ('pending' if info.get('thumbnail') else 'none')
-            status = 'done' if result.get('youtube_id') else ('uncertain' if pending else 'pending')
+            thumb = 'failed' if result.get('thumbnail_error') else ('done' if result.get('thumbnail_sha256') else '')
+            status = 'done' if result.get('youtube_id') else ('uncertain' if pending else '')
             self.upsert(ws,HEADERS,[info['video_id'],video.name,info['title'],info.get('caption',''),Path(info['thumbnail']).name if info.get('thumbnail') else '',result.get('youtube_url',''),result.get('youtube_id',''),result.get('upload_time',''),result.get('scheduled_time') or (pending or {}).get('schedule') or self.channel_rows.get(identity,{}).get(info['video_id'],{}).get('schedual_time',''),status,thumb,result.get('thumbnail_error','') or (pending or {}).get('error','')])
         except Exception as e:
             self.log(f'Sheet sync pending for {channel.get("channel_name",identity)}: {e}. SQLite saved; uploads continue.')
@@ -124,30 +125,36 @@ class BroadcastQueue:
     def reconcile_channel_history(self, files, targets):
         """Read each channel's existing rows BEFORE writing status/results back."""
         self.skip_rows=set()
+        self.blank_rows=set()
         if not self.book:return
         for identity,channel in targets.items():
             tab=self.store.known(identity)[2]
             try:
-                rows=read_rows(self.worksheet(tab,HEADERS))
+                worksheet = self.worksheet(tab, HEADERS)
+                raw_rows = worksheet.get_all_values()
+                rows = read_rows(worksheet, raw_rows)
             except Exception as error:
                 raise ValueError(f'Cannot read upload history for {channel.get("channel_name",identity)}: {error}. No uploads started.') from error
             self.channel_rows[identity]=rows
             completed_count=0
             self.channel_schedules[identity]=[]
-            # Read the whole schedule column, including videos absent from the
-            # current disk library, just like the original uploader.
-            for saved_row in rows.values():
-                saved_owner=self.store.video_owner(str(saved_row.get('youtube_id','')).strip())
-                if saved_owner and saved_owner!=identity:continue
-                try:
-                    self.channel_schedules[identity].append(datetime.strptime(str(saved_row.get('schedual_time','')).strip(),FMT))
-                except ValueError:
-                    pass
+            # Match the parent: scan column I regardless of row order or status.
+            for cells in raw_rows[1:]:
+                if len(cells) > 8:
+                    try:
+                        self.channel_schedules[identity].append(datetime.strptime(str(cells[8]).strip(), FMT))
+                    except ValueError:
+                        pass
             for vid,video in files.items():
                 row=rows.get(video.stem)
                 if not row:continue
                 entry=self.state[vid]
                 status=str(row.get('status','')).strip().lower()
+                if not any(str(row.get(field, '')).strip()
+                           for field in ('schedual_time', 'upload_time', 'status')):
+                    self.blank_rows.add((vid, identity))
+                    continue
+                self.skip_rows.add((vid, identity))
                 yt_id=str(row.get('youtube_id','')).strip()
                 url=str(row.get('yt_video_url','')).strip()
                 if not re.fullmatch(r'[A-Za-z0-9_-]{11}',yt_id):
@@ -172,11 +179,7 @@ class BroadcastQueue:
                                   upload_time=row.get('upload_time','') or result.get('upload_time',''))
                     entry['pending'].pop(identity,None)
                     completed_count+=1
-                elif status:
-                    # Original uploader skips non-empty status rows. Do not erase
-                    # their metadata or assume a completed upload is missing.
-                    self.skip_rows.add((vid,identity))
-            self.log(f'{channel.get("channel_name",identity)}: {completed_count} completed library videos skipped; only blank-status rows are queued')
+            self.log(f'{channel.get("channel_name",identity)}: {completed_count} completed workbook rows found; existing rows queue only when schedule, upload time and status are blank')
         # Clear only failures which prove that the API rejected the request.
         # Unknown network/interruption outcomes stay pending for safety, without a modal.
         for entry in self.state.values():
@@ -196,26 +199,22 @@ class BroadcastQueue:
             return value
         # Original rule: latest recorded schedule + random hour gap + minute
         # offset. Use now+the same gap only if that result is already past.
-        prior=list(self.channel_schedules.get(identity,[]))
-        for entry in self.state.values():
-            value=entry.get('success',{}).get(identity,{}).get('scheduled_time','')
-            for alternate in entry.get('success',{}).get(identity,{}).get('alternate_uploads',[]):
-                try:prior.append(datetime.strptime(alternate.get('scheduled_time',''),FMT))
-                except ValueError:pass
-            try: prior.append(datetime.strptime(value,FMT))
-            except ValueError: pass
+        prior = list(self.channel_schedules.get(identity, []))
+        if not self.book:
+            for entry in self.state.values():
+                value = entry.get('success', {}).get(identity, {}).get('scheduled_time', '')
+                try:
+                    prior.append(datetime.strptime(value, FMT))
+                except ValueError:
+                    pass
         now=datetime.now()
         last=max(prior) if prior else now
         min_hours=float(self.backend.schedule_gap_min_hours)
         max_hours=float(self.backend.schedule_gap_max_hours)
         jitter=int(self.backend.schedule_gap_random_minutes)
-        if min_hours<0 or max_hours<min_hours or jitter<0:
-            raise ValueError('Invalid scheduling gap settings')
         hours=random.uniform(min_hours,max_hours)
         minutes=random.randint(-jitter,jitter)
         gap=timedelta(hours=hours,minutes=minutes)
-        if gap.total_seconds()<=0:
-            raise ValueError('Scheduling gap must be positive; reduce the random minute offset')
         next_time=last+gap
         if next_time<now:
             next_time=now+gap
@@ -273,6 +272,11 @@ class BroadcastQueue:
                 self.log(f'Sheets unavailable; local metadata and SQLite tracking active: {e}')
         elif use_sheets:
             self.log('Sheets disconnected; SQLite tracking active. Sync will retry next run.')
+        # Windows filenames cannot contain the question mark used in metadata IDs.
+        # Only use the fallback when it identifies exactly one master row.
+        aliases = {}
+        for master_id in self.master:
+            aliases.setdefault(master_id.rstrip('?').rstrip(), []).append(master_id)
         if self.master:
             order={video_id:i for i,video_id in enumerate(self.master)}
             files=dict(sorted(files.items(),key=lambda item:order.get(item[1].stem,len(order))))
@@ -282,7 +286,14 @@ class BroadcastQueue:
             info.update(self.store.metadata(vid))
             info.update(legacy_metadata.get(video.stem,{}));info.update((metadata or {}).get(video.name,{}))
             info['video_id']=video.stem
-            master=self.master.get(video.stem)
+            master_id = video.stem
+            if master_id not in self.master:
+                candidates = aliases.get(master_id, [])
+                if len(candidates) > 1:
+                    raise ValueError(f'Ambiguous metadata ID for {video.name}: {candidates}')
+                if candidates:
+                    master_id = candidates[0]
+            master=self.master.get(master_id)
             if master: info.update(title=master.get('title') or video.stem,caption=master.get('description',''),tags=master.get('tags',''))
             # video_id is the common filename stem for both assets.
             # Sheet filename/thumbnail cells are generated output, never lookup inputs.
@@ -294,13 +305,14 @@ class BroadcastQueue:
             # filename is optional user input: resolve from video_id/file stem,
             # then fill the real detected filename in the master sheet.
             if self.book and (not master or master.get('filename','') != video.name or master.get('thumbnail','') != (Path(info['thumbnail']).name if info['thumbnail'] else '')):
-                try: self.upsert(self.master_ws,self.master_headers,self.master_values(video,info,master))
+                try:
+                    values = self.master_values(video, info, master)
+                    values[0] = master_id
+                    self.upsert(self.master_ws, self.master_headers, values)
                 except Exception as e:self.log(f'Master Videos sync pending: {e}')
         # Register AFTER discovery so 'future' excludes the existing library.
         for identity,c in targets.items():
-            # Honor a channel's explicitly named tab; legacy shared tabs such
-            # as Multi keep their generated per-channel mappings.
-            preferred=c.get('sheet_tab_name') if c.get('sheet_tab_name')==c.get('channel_name') else None
+            preferred = (c.get('sheet_tab_name') or '').strip() or None
             self.store.register(identity,c.get('channel_name',identity),c.get('library_policy','all'),preferred_tab=preferred)
             self.log(f'Tracking tab for {c.get("channel_name",identity)}: {self.store.known(identity)[2]}')
         self.reconcile_channel_history(files,targets)
@@ -312,12 +324,21 @@ class BroadcastQueue:
         if tracker_order:
             files=dict(sorted(files.items(),key=lambda item:tracker_order.get(item[1].stem,len(tracker_order))))
         self.save()
+        if self.book:
+            for vid, video in files.items():
+                if self.stop.is_set():
+                    return
+                entry = self.state[vid]
+                for identity, channel in targets.items():
+                    if (vid, identity) in self.skip_rows or not self.store.eligible(vid, identity):
+                        continue
+                    if ingest_only or video.stem not in self.channel_rows.get(identity, {}):
+                        blank = (vid, identity) in self.blank_rows
+                        self.mirror(video, infos[vid], identity, channel,
+                                    {} if blank else entry['success'].get(identity, {}),
+                                    None if blank else entry['pending'].get(identity))
         if ingest_only:
-            for vid,video in files.items():
-                for identity,c in targets.items():
-                    if self.store.eligible(vid,identity) and (vid,identity) not in self.skip_rows:
-                        self.mirror(video,infos[vid],identity,c,self.state[vid]['success'].get(identity,{}),self.state[vid]['pending'].get(identity))
-            self.log("Library indexed and Sheet sync attempted; upload phase skipped.")
+            self.log("Library sync finished; upload phase skipped.")
             return
         blocked_channels=set()
         upload_attempted=False
@@ -325,28 +346,23 @@ class BroadcastQueue:
         for vid,video in files.items():
             if self.stop.is_set(): break
             info=infos[vid];entry=self.state[vid]
-            # Match the original sheet queue: completed uploads are not work.
-            # In particular, never retry old thumbnails in the upload pass.
-            active={i:c for i,c in targets.items() if self.store.eligible(vid,i)
-                    and (vid,i) not in self.skip_rows
-                    and i not in blocked_channels
-                    and i not in entry['success']
-                    and i not in entry['pending']}
-            if not active: continue
-            needs_upload=any(i not in entry['success'] and i not in entry['pending'] for i in active)
-            if needs_upload and max_videos is not None and count>=max_videos: continue
-            if needs_upload: count+=1
+            active = {
+                identity: channel for identity, channel in targets.items()
+                if self.store.eligible(vid, identity)
+                and (vid, identity) not in self.skip_rows
+                and identity not in blocked_channels
+                and ((vid, identity) in self.blank_rows
+                     or (identity not in entry['success'] and identity not in entry['pending']))
+            }
+            if not active or (max_videos is not None and count >= max_videos):
+                continue
+            count += 1
             self.log(f'LIBRARY: {video.name} -> {len(active)} selected channels')
             data=None
             for identity,c in active.items():
                 if self.stop.is_set(): return
                 if identity in blocked_channels:continue
-                result=entry['success'].get(identity,{})
-                pending=entry['pending'].get(identity)
-                self.mirror(video,info,identity,c,result,pending)
-                if pending:
-                    self.log(f'No confirmed result for {c.get("channel_name",identity)}; skipping this uncertain attempt and continuing to the next pending video.')
-                    continue
+                result = {}
                 if not result:
                     if self.backend.is_channel_in_quota_cooldown(c['channel_id']):
                         self.log(f'Quota cooldown: {c.get("channel_name",identity)}; other destinations continue')
@@ -363,6 +379,7 @@ class BroadcastQueue:
                     requested=self.channel_rows.get(identity,{}).get(video.stem,{}).get('schedual_time','')
                     self.log(f'CHANNEL: {c.get("channel_name",identity)} | VIDEO: {video.name}')
                     schedule=self.schedule(identity,requested)
+                    entry['success'].pop(identity, None)
                     entry['pending'][identity]={'started':datetime.now().isoformat(),'schedule':schedule}
                     self.save()
                     upload_attempted=True
@@ -376,6 +393,7 @@ class BroadcastQueue:
                     result=dict(result,scheduled_time=schedule,upload_time=datetime.now().strftime(FMT))
                     self.store.set_video_owner(result['youtube_id'],identity)
                     entry['success'][identity]=result;entry['pending'].pop(identity,None);self.save()
+                    self.channel_schedules.setdefault(identity, []).append(datetime.strptime(schedule, FMT))
                     self.mirror(video,info,identity,c,result)
                     self.log(f'Uploaded to {c.get("channel_name",identity)}: {result["youtube_url"]}')
                 else:self.log(f'Already uploaded: {c.get("channel_name",identity)}')

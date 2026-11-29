@@ -60,7 +60,7 @@ class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
         tk.Button(row,text='Browse',command=lambda:self.browse_folder(self.source_var)).pack(side='right',padx=(6,0))
         actions=tk.Frame(library);actions.pack(anchor='w',pady=3)
         tk.Button(actions,text='Save folder',command=self.save_shared_folder).pack(side='left',padx=(0,6))
-        tk.Button(actions,text='Sync library',command=self.sync_library_only).pack(side='left')
+        tk.Button(actions,text='Sync Videos',command=self.sync_library_only).pack(side='left')
         tk.Button(library,text='Include existing videos…',command=self.include_existing).pack(anchor='w',pady=(6,0))
         tracking=tk.LabelFrame(host,text='Metadata & upload results',padx=12,pady=10)
         tracking.pack(fill='x',pady=5)
@@ -137,8 +137,28 @@ class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
         self.log(f'Library: {videos} unique videos; {uploads} successful channel uploads')
 
     def sync_library_only(self):
-        self.ingest_requested=True
-        self.start_automation()
+        channels = {key: channel for key, channel in self.visible_channels().items()
+                    if channel.get('enabled', True)}
+        self.sync_tracking_channels(channels)
+
+    def sync_new_channel(self, channel_id):
+        self.sync_tracking_channels({channel_id: self.channels_config[channel_id]})
+
+    def sync_tracking_channels(self, channels):
+        if self._closing:
+            return
+        if self.is_running or (self.automation_thread and self.automation_thread.is_alive()):
+            messagebox.showinfo('Sync Videos', 'The queue is busy. Use Sync Videos when it finishes.')
+            return
+        if not channels:
+            messagebox.showerror('Sync Videos', 'Select a niche with an enabled channel.')
+            return
+        try:
+            jobs = self.niche_jobs(channels, {'ingest_only': True})
+        except ValueError as error:
+            messagebox.showerror('Sync Videos', str(error))
+            return
+        self.launch_queue(jobs)
 
     def sync_shared_source(self):
         enabled=[c for c in self.channels_config.values() if c.get('enabled',True)]
@@ -341,23 +361,27 @@ class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
         self.uploader.schedule_gap_random_minutes = cfg['schedule_gap_random_minutes']
         self.uploader.fetch_hours_limit = cfg['fetch_hours_limit']
         (BASE / 'broadcast_config.json').write_text(json.dumps({**json.loads((BASE/'broadcast_config.json').read_text(encoding='utf-8-sig')), 'source': self.source_var.get().strip(), 'uploaded': self.uploaded_var.get().strip(), 'tiktok_username': username, 'use_sheets': use_sheets, 'tracking_mode':self.tracking_mode.get(), 'excel_path':self.excel_var.get().strip()}, indent=2), encoding='utf-8')
-        self.broadcast_stop.clear()
-        self.uploader.stop_requested = False
-        self.is_running = True
-        self.btn_start.config(state='disabled')
-        self.btn_stop.config(state='normal')
         phase_mode = self.phase_mode.get()
         ingest_only=self.ingest_requested or phase_mode=='phase1'
         self.ingest_requested=False
-        self.queue_process = QueueProcess(self.broadcast_stop)
         payload = dict(source=source, uploaded=uploaded, channels=channels, delay=delay,
                        use_sheets=use_sheets, username=username,
                        max_videos=1 if self._one_video else None,
                        ingest_only=ingest_only, excel_path=excel_path)
         try:jobs=self.niche_jobs(channels,payload)
         except ValueError as error:
-            self.is_running=False;self.btn_start.config(state='normal');self.btn_stop.config(state='disabled')
             messagebox.showerror('Niche settings',str(error));return
+        self.launch_queue(jobs)
+
+    def launch_queue(self, jobs):
+        self.broadcast_stop.clear()
+        if self.uploader:
+            self.uploader.stop_requested = False
+        self.is_running = True
+        self.btn_start.config(state='disabled')
+        self.btn_stop.config(state='normal')
+        self.queue_process = QueueProcess(self.broadcast_stop)
+
         def worker():
             try:
                 for job in jobs:

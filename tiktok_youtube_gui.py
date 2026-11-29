@@ -13,8 +13,6 @@ import time
 from pathlib import Path
 from datetime import datetime
 import importlib.util
-import hashlib
-import hmac
 
 # Import backend
 TikTokUploader = None
@@ -33,144 +31,6 @@ except ImportError:
         spec.loader.exec_module(tiktok_module)
         TikTokUploader = tiktok_module.TikTokYouTubeUploader
         print("Backend loaded (dynamic)")
-
-
-class PasswordDialog:
-    """Password dialog for authentication and locking"""
-
-    def __init__(self, parent, title="Enter Password", is_setup=False):
-        self.result = None
-        self.is_setup = is_setup
-
-        self.dialog = tk.Toplevel(parent)
-        self.dialog.title(title)
-        self.dialog.geometry("400x250")
-        self.dialog.transient(parent)
-        self.dialog.grab_set()
-        self.dialog.protocol("WM_DELETE_WINDOW", self.on_cancel)
-
-        # Make it always on top and centered
-        self.dialog.attributes('-topmost', True)
-
-        # Colors
-        bg = '#2c3e50'
-        text_color = '#ecf0f1'
-        accent = '#3498db'
-
-        self.dialog.configure(bg=bg)
-
-        # Main container
-        main = tk.Frame(self.dialog, bg=bg, padx=30, pady=30)
-        main.pack(fill=tk.BOTH, expand=True)
-
-        # Icon and title
-        tk.Label(
-            main, text="🔒",
-            font=('Arial', 40),
-            bg=bg, fg=text_color
-        ).pack(pady=(0, 10))
-
-        if is_setup:
-            tk.Label(
-                main, text="Setup Password",
-                font=('Arial', 14, 'bold'),
-                bg=bg, fg=text_color
-            ).pack(pady=(0, 5))
-
-            tk.Label(
-                main, text="Create a password to secure your application",
-                font=('Arial', 9),
-                bg=bg, fg='#95a5a6'
-            ).pack(pady=(0, 20))
-        else:
-            tk.Label(
-                main, text="Application Locked",
-                font=('Arial', 14, 'bold'),
-                bg=bg, fg=text_color
-            ).pack(pady=(0, 5))
-
-            tk.Label(
-                main, text="Enter password to unlock",
-                font=('Arial', 9),
-                bg=bg, fg='#95a5a6'
-            ).pack(pady=(0, 20))
-
-        # Password entry
-        self.password_var = tk.StringVar()
-        password_frame = tk.Frame(main, bg=bg)
-        password_frame.pack(fill=tk.X, pady=(0, 20))
-
-        self.password_entry = tk.Entry(
-            password_frame,
-            textvariable=self.password_var,
-            show='●',
-            font=('Arial', 12),
-            bg='#34495e',
-            fg=text_color,
-            insertbackground=text_color,
-            relief=tk.FLAT,
-            bd=0
-        )
-        self.password_entry.pack(fill=tk.X, ipady=10, ipadx=10)
-        self.password_entry.focus()
-        self.password_entry.bind('<Return>', lambda e: self.on_submit())
-
-        # Buttons
-        btn_frame = tk.Frame(main, bg=bg)
-        btn_frame.pack(fill=tk.X)
-
-        tk.Button(
-            btn_frame,
-            text="✓ Submit" if not is_setup else "✓ Set Password",
-            command=self.on_submit,
-            font=('Arial', 10, 'bold'),
-            bg=accent,
-            fg='white',
-            relief=tk.FLAT,
-            cursor='hand2',
-            padx=20,
-            pady=8
-        ).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 5))
-
-        if not is_setup:
-            tk.Button(
-                btn_frame,
-                text="✕ Cancel",
-                command=self.on_cancel,
-                font=('Arial', 10, 'bold'),
-                bg='#e74c3c',
-                fg='white',
-                relief=tk.FLAT,
-                cursor='hand2',
-                padx=20,
-                pady=8
-            ).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(5, 0))
-
-        # Center dialog
-        self.dialog.update_idletasks()
-        x = (self.dialog.winfo_screenwidth() // 2) - (self.dialog.winfo_width() // 2)
-        y = (self.dialog.winfo_screenheight() // 2) - (self.dialog.winfo_height() // 2)
-        self.dialog.geometry(f"+{x}+{y}")
-
-    def on_submit(self):
-        password = self.password_var.get()
-        if not password:
-            messagebox.showerror("Error", "Password cannot be empty!")
-            return
-
-        self.result = password
-        self.dialog.destroy()
-
-    def on_cancel(self):
-        if self.is_setup:
-            messagebox.showerror("Error", "Password is required to use this application!")
-            return
-        self.result = None
-        self.dialog.destroy()
-
-    def show(self):
-        self.dialog.wait_window()
-        return self.result
 
 
 class ChannelSelectionDialog:
@@ -402,13 +262,11 @@ class TikTokYouTubeGUI:
         self.selected_channels = []
         self.upload_mode = 'single'
         self.is_locked = False  # Lock state
-        self.lock_overlay = None  # Lock screen overlay
         self.start_lock = threading.Lock()  # Prevent race condition on start_automation()
 
         # Config files
         script_dir = Path(__file__).parent if '__file__' in globals() else Path.cwd()
         self.config_file = script_dir / "tiktok_uploader_config.json"
-        self.password_file = script_dir / ".app_password"  # Hidden file for password
         self.channels_file = script_dir / "tiktok_channels_config.json"
 
         self.config = self.load_config()
@@ -421,8 +279,6 @@ class TikTokYouTubeGUI:
         self.build_gui()
         self.process_logs()
 
-        # Check password AFTER GUI is built
-        self.root.after(100, self.check_password_setup)
 
         # Initialize backend
         self.root.after(500, self.initialize_backend)
@@ -471,144 +327,6 @@ class TikTokYouTubeGUI:
                 self.log(f"⚠️  Could not load channels: {e}", 'warning')
                 return {}
         return {}
-
-    def hash_password(self, password):
-        """Hash password using SHA-256"""
-        return hashlib.sha256(password.encode()).hexdigest()
-
-    def save_password(self, password):
-        """Save hashed password"""
-        try:
-            hashed = self.hash_password(password)
-            with open(self.password_file, 'w') as f:
-                f.write(hashed)
-            return True
-        except Exception as e:
-            messagebox.showerror("Error", f"Could not save password: {e}")
-            return False
-
-    def verify_password(self, password):
-        """Verify password against saved hash (constant-time compare)
-        so timing doesn't leak how many leading hash bytes match."""
-        try:
-            if not self.password_file.exists():
-                return False
-            with open(self.password_file, 'r') as f:
-                saved_hash = f.read().strip()
-            return hmac.compare_digest(self.hash_password(password), saved_hash)
-        except:
-            return False
-
-    def check_password_setup(self):
-        """Check if password is set up, if not prompt for setup"""
-        if not self.password_file.exists():
-            # First time setup
-            dialog = PasswordDialog(self.root, title="Setup Password", is_setup=True)
-            password = dialog.show()
-
-            if not password:
-                messagebox.showerror("Error", "Password is required to use this application!")
-                self.root.destroy()
-                sys.exit(0)
-
-            self.save_password(password)
-            messagebox.showinfo("Success", "Password saved successfully!\n\nRemember your password - you'll need it to access the application.")
-        else:
-            # Ask for password
-            max_attempts = 3
-            for attempt in range(max_attempts):
-                dialog = PasswordDialog(self.root, title="Enter Password")
-                password = dialog.show()
-
-                if password is None:
-                    # User cancelled
-                    self.root.destroy()
-                    sys.exit(0)
-
-                if self.verify_password(password):
-                    return True
-                else:
-                    remaining = max_attempts - attempt - 1
-                    if remaining > 0:
-                        messagebox.showerror("Error", f"Incorrect password!\n\n{remaining} attempts remaining")
-                    else:
-                        messagebox.showerror("Error", "Maximum attempts exceeded!\n\nApplication will close.")
-                        self.root.destroy()
-                        sys.exit(0)
-
-    def lock_application(self):
-        """Lock the application with overlay"""
-        if self.is_locked:
-            return
-
-        self.is_locked = True
-
-        # Create full-screen overlay
-        self.lock_overlay = tk.Toplevel(self.root)
-        self.lock_overlay.title("Locked")
-        self.lock_overlay.attributes('-fullscreen', True)
-        self.lock_overlay.attributes('-topmost', True)
-        self.lock_overlay.protocol("WM_DELETE_WINDOW", lambda: None)  # Disable close
-
-        # Dark overlay
-        bg = '#2c3e50'
-        self.lock_overlay.configure(bg=bg)
-
-        # Lock screen content
-        lock_frame = tk.Frame(self.lock_overlay, bg=bg)
-        lock_frame.place(relx=0.5, rely=0.5, anchor='center')
-
-        tk.Label(
-            lock_frame,
-            text="🔒",
-            font=('Arial', 80),
-            bg=bg,
-            fg='#ecf0f1'
-        ).pack(pady=(0, 20))
-
-        tk.Label(
-            lock_frame,
-            text="Application Locked",
-            font=('Arial', 24, 'bold'),
-            bg=bg,
-            fg='#ecf0f1'
-        ).pack(pady=(0, 10))
-
-        tk.Label(
-            lock_frame,
-            text="Click below to unlock",
-            font=('Arial', 12),
-            bg=bg,
-            fg='#95a5a6'
-        ).pack(pady=(0, 30))
-
-        tk.Button(
-            lock_frame,
-            text="🔓 Unlock",
-            command=self.unlock_application,
-            font=('Arial', 14, 'bold'),
-            bg='#3498db',
-            fg='white',
-            relief=tk.FLAT,
-            cursor='hand2',
-            padx=40,
-            pady=15
-        ).pack()
-
-    def unlock_application(self):
-        """Unlock the application"""
-        dialog = PasswordDialog(self.root, title="Unlock Application")
-        password = dialog.show()
-
-        if password and self.verify_password(password):
-            self.is_locked = False
-            if self.lock_overlay:
-                self.lock_overlay.destroy()
-                self.lock_overlay = None
-            messagebox.showinfo("Success", "Application unlocked!")
-        else:
-            if password is not None:  # User didn't cancel
-                messagebox.showerror("Error", "Incorrect password!")
 
     def save_config(self):
         """Save ONLY main configuration (not channels)"""
@@ -709,20 +427,6 @@ class TikTokYouTubeGUI:
             header, text="🎬 Single Video Multichannel Uploader",
             font=('Arial', 20, 'bold'), bg=self.header_bg, fg='white'
         ).pack(side=tk.LEFT, padx=30, pady=20)
-
-        # Lock button
-        tk.Button(
-            header,
-            text="🔒 Lock",
-            command=self.lock_application,
-            font=('Arial', 11, 'bold'),
-            bg='#e74c3c',
-            fg='white',
-            relief=tk.FLAT,
-            cursor='hand2',
-            padx=15,
-            pady=8
-        ).pack(side=tk.RIGHT, padx=(0, 10))
 
         self.status_label = tk.Label(
             header, text="● Stopped", font=('Arial', 12),
@@ -1266,7 +970,8 @@ class TikTokYouTubeGUI:
 
         # Channel management buttons
         btn_frame = tk.Frame(card, bg=self.card_bg)
-        btn_frame.pack(fill=tk.X, padx=20, pady=(0, 15))
+        if not hasattr(self, "studio_channel_buttons"):
+            btn_frame.pack(fill=tk.X, padx=20, pady=(0, 15))
 
         tk.Button(
             getattr(self,"studio_utilities_parent",btn_frame), text="🔄 Scan Credentials Folder",
@@ -1275,25 +980,25 @@ class TikTokYouTubeGUI:
         ).pack(side=tk.LEFT, padx=(0, 5))
 
         tk.Button(
-            btn_frame, text="➕ Add New Channel",
+            getattr(self, "studio_channel_buttons", btn_frame), text="➕ Add New Channel",
             command=self.add_new_channel, bg=self.success, fg='white',
             relief=tk.FLAT, cursor='hand2', font=('Arial', 9, 'bold'), padx=15, pady=8
         ).pack(side=tk.LEFT, padx=(0, 5))
 
         tk.Button(
-            btn_frame, text="✏️ Edit Channel",
+            getattr(self, "studio_channel_buttons", btn_frame), text="✏️ Edit Channel",
             command=self.edit_channel, bg='#f39c12', fg='white',
             relief=tk.FLAT, cursor='hand2', font=('Arial', 9, 'bold'), padx=15, pady=8
         ).pack(side=tk.LEFT, padx=(0, 5))
 
         tk.Button(
-            btn_frame, text="🔐 Re-authenticate",
+            getattr(self, "studio_channel_buttons", btn_frame), text="🔐 Re-authenticate",
             command=self.reauthenticate_channel, bg='#9b59b6', fg='white',
             relief=tk.FLAT, cursor='hand2', font=('Arial', 9, 'bold'), padx=15, pady=8
         ).pack(side=tk.LEFT, padx=(0, 5))
 
         tk.Button(
-            btn_frame, text="🗑️ Delete Channel",
+            getattr(self, "studio_channel_buttons", btn_frame), text="🗑️ Delete Channel",
             command=self.delete_channel, bg=self.error, fg='white',
             relief=tk.FLAT, cursor='hand2', font=('Arial', 9, 'bold'), padx=15, pady=8
         ).pack(side=tk.LEFT, padx=(0, 5))
@@ -2022,7 +1727,10 @@ class TikTokYouTubeGUI:
                 self.uploader.channels = self.channels_config
 
             _on_close()
-            messagebox.showinfo("Success", f"Channel '{channel_data['channel_name']}' added successfully!")
+            if hasattr(self, 'sync_new_channel'):
+                self.sync_new_channel(channel_id)
+            else:
+                messagebox.showinfo("Success", f"Channel '{channel_data['channel_name']}' added successfully!")
 
         tk.Button(
             bottom_bar, text="✅ Save Channel", command=save_channel,

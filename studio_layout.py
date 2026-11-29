@@ -24,7 +24,6 @@ class StudioLayout:
         self.studio_body=tk.Frame(shell);self.studio_body.pack(side='left',fill='both',expand=True)
         header=tk.Frame(self.studio_body,height=58);header.pack(fill='x');header.pack_propagate(False)
         self.studio_breadcrumb=tk.Label(header,text='Workspace  /  Overview',font=('Segoe UI',10));self.studio_breadcrumb.pack(side='left',padx=24)
-        tk.Button(header,text='Lock',command=self.lock_application,relief='flat',padx=12).pack(side='right',padx=(4,20),pady=14)
         self.status_label=tk.Label(header,text='● Ready',font=('Segoe UI',9));self.status_label.pack(side='right',padx=12)
         self.studio_theme=tk.StringVar(value='Crimson')
         picker=ttk.Combobox(header,textvariable=self.studio_theme,values=list(PALETTES),state='readonly',width=10)
@@ -42,9 +41,10 @@ class StudioLayout:
             content=tk.Frame(canvas,padx=16,pady=12);item=canvas.create_window((0,0),window=content,anchor='nw')
             canvas.bind('<Configure>',lambda e,c=canvas,i=item:c.itemconfigure(i,width=e.width))
             content.bind('<Configure>',lambda e,c=canvas:c.configure(scrollregion=c.bbox('all')))
-            tk.Label(content,text=title.upper(),font=('Segoe UI',8,'bold'),name='eyebrow').pack(anchor='w',pady=(0,6))
-            tk.Label(content,text=title if title!='Overview' else 'Your publishing workspace',font=('Segoe UI',18,'bold')).pack(anchor='w')
-            tk.Label(content,text=subtitle,font=('Segoe UI',10)).pack(anchor='w',pady=(3,10))
+            if title not in ('Overview', 'Channels'):
+                tk.Label(content,text=title.upper(),font=('Segoe UI',8,'bold'),name='eyebrow').pack(anchor='w',pady=(0,6))
+                tk.Label(content,text=title,font=('Segoe UI',18,'bold')).pack(anchor='w')
+                tk.Label(content,text=subtitle,font=('Segoe UI',10)).pack(anchor='w',pady=(3,10))
             sections=tk.Frame(content);sections.pack(fill='both',expand=True)
             self.studio_section_hosts[title]=sections
             self.studio_pages[title]=(page,content);self.studio_canvases[title]=canvas
@@ -58,12 +58,20 @@ class StudioLayout:
         self.library_page=self.studio_section_hosts['Libraries']
         overview=self.studio_section_hosts['Overview']
         self.build_stats(overview)
-        self.studio_actions_parent=tk.Frame(overview,pady=4)
-        self.studio_actions_parent.pack(anchor='w',pady=(0,10))
+        toolbar = tk.Frame(overview)
+        self.studio_channel_buttons = tk.Frame(toolbar)
+        self.studio_channel_buttons.pack(side='right', anchor='n')
+        self.studio_actions_parent = tk.Frame(toolbar)
+        self.studio_actions_parent.pack(side='left', fill='x', expand=True, anchor='n')
         self.build_controls(self.studio_section_hosts['Settings'])
         self.build_live_monitor(self.studio_section_hosts['Settings'])
         self.studio_utilities_parent=tk.LabelFrame(self.studio_section_hosts['Settings'],text='Maintenance & credentials',padx=10,pady=8)
         self.build_channels(overview)
+        for button in self.studio_channel_buttons.winfo_children():
+            button.pack_forget()
+        for column, button in enumerate(self.studio_channel_buttons.winfo_children()):
+            button.grid(row=0, column=column, padx=(4, 0), pady=(8, 3))
+        toolbar.pack(fill='x', pady=(2, 4))
         self.tree.configure(height=6)
         self.studio_channel_canvas=self.studio_canvases['Overview']
         self.build_settings(self.studio_section_hosts['Settings'])
@@ -139,11 +147,11 @@ class StudioLayout:
         self.stat_labels={}
         for index,(label,value) in enumerate((('Channels','0'),('Videos','0'),('Uploaded','0'),('Tokens','Healthy'))):
             row.grid_columnconfigure(index,minsize=145,weight=0)
-            card=tk.Frame(row,padx=12,pady=8);card._studio_surface=True
+            card=tk.Frame(row,padx=10,pady=3);card._studio_surface=True
             card.grid(row=0,column=index,sticky='nsew',padx=(0,8) if index<3 else 0)
-            tk.Label(card,text=label.upper(),font=('Segoe UI',8)).pack(anchor='w')
+            tk.Label(card,text=label.upper(),font=('Segoe UI',8)).pack(side='left', padx=(0,8))
             value_label=tk.Label(card,text=value,font=('Segoe UI',16,'bold'))
-            value_label.pack(anchor='w',pady=(5,0));self.stat_labels[label]=value_label
+            value_label.pack(side='left');self.stat_labels[label]=value_label
 
     def build_controls(self,parent):
         super().build_controls(parent)
@@ -152,15 +160,12 @@ class StudioLayout:
         card=actions.master
         if card is not getattr(self,'studio_actions_parent',None):
             actions.pack_configure(before=card.winfo_children()[1],pady=(4,12))
+        tk.Button(actions, text='Sync Videos', command=self.sync_library_only)
         buttons=actions.winfo_children()
         for button in buttons:button.pack_forget()
-        for index,button in enumerate(buttons):
-            button.grid(row=0,column=index,sticky='w',padx=(0,6),pady=3)
-        for index in range(len(buttons)):actions.grid_columnconfigure(index,weight=0)
-        def wrap_actions(e):
-            columns=2 if e.width<680 else 4
-            for index,button in enumerate(buttons):button.grid_configure(row=index//columns,column=index%columns)
-        parent.bind('<Configure>',wrap_actions,add='+')
+        for button in buttons:
+            button.pack(side='left')
+        self.wrap_studio_row(actions, buttons)
 
     def add_new_channel(self):
         super().add_new_channel();self.apply_studio_theme()
