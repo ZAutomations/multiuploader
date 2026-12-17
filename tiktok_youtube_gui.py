@@ -2727,7 +2727,7 @@ class TikTokYouTubeGUI:
             token_age = '0 days'  # TODO: Calculate from token file
             last_upload = 'Never'  # TODO: Get from sheets
 
-            self.tree.insert('', tk.END, values=(
+            self.tree.insert('', tk.END, iid=ch_id, values=(
                 status,
                 ch_data.get('channel_name', 'Unknown'),
                 token_age,

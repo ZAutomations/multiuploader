@@ -53,6 +53,35 @@ class ResumeTests(unittest.TestCase):
             clock.strptime.side_effect=datetime.strptime
             queue.channel_schedules['a']=[datetime(2020,1,1)]
             self.assertEqual(queue.schedule('a'),'15-Nov-2026 06:00 PM')
+
+    def test_rotation_takes_next_blank_row_in_each_channels_order(self):
+        for name in ('one', 'two', 'three'):
+            (self.source / f'{name}.mp4').write_bytes(name.encode())
+        queue = self.queue()
+
+        def reconcile(files, targets):
+            queue.channel_rows = {
+                'a': {'three': {}, 'one': {}, 'two': {}},
+                'b': {'two': {}, 'one': {}, 'three': {}},
+            }
+            queue.skip_rows = {
+                (vid, identity)
+                for vid, file in files.items()
+                for identity, name in (('a', 'three'), ('b', 'one'))
+                if file.stem == name
+            }
+            queue.blank_rows = {
+                (vid, identity)
+                for vid in files for identity in targets
+                if (vid, identity) not in queue.skip_rows
+            }
+
+        queue.reconcile_channel_history = reconcile
+        queue.run(self.source, self.root / 'archive', self.channels)
+        self.assertEqual(
+            [(video, channel) for video, channel, _ in self.backend.calls],
+            [('one', 'a'), ('two', 'b'), ('two', 'a'), ('three', 'b')],
+        )
     def test_original_nonempty_status_skipped(self):
         class Sheet:
             def get_all_values(self):

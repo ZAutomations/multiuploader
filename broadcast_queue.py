@@ -5,6 +5,7 @@ import random
 import re
 import threading
 from datetime import datetime, timedelta
+from itertools import zip_longest
 from pathlib import Path
 from library_store import LibraryStore
 
@@ -316,13 +317,10 @@ class BroadcastQueue:
             self.store.register(identity,c.get('channel_name',identity),c.get('library_policy','all'),preferred_tab=preferred)
             self.log(f'Tracking tab for {c.get("channel_name",identity)}: {self.store.known(identity)[2]}')
         self.reconcile_channel_history(files,targets)
-        # Original tool walks the selected channel worksheet top-to-bottom.
-        # For broadcasting, the first selected destination defines common order;
-        # videos absent from its tracker retain master/library order afterward.
-        first_identity=next(iter(targets))
-        tracker_order={video_id:i for i,video_id in enumerate(self.channel_rows.get(first_identity,{}))}
-        if tracker_order:
-            files=dict(sorted(files.items(),key=lambda item:tracker_order.get(item[1].stem,len(tracker_order))))
+        if max_videos is not None:
+            first_identity = next(iter(targets))
+            tracker_order = {key: index for index, key in enumerate(self.channel_rows.get(first_identity, {}))}
+            files = dict(sorted(files.items(), key=lambda item: tracker_order.get(item[1].stem, len(tracker_order))))
         self.save()
         if self.book:
             for vid, video in files.items():
@@ -343,21 +341,41 @@ class BroadcastQueue:
         blocked_channels=set()
         upload_attempted=False
         count=0
-        for vid,video in files.items():
+        def eligible(vid, identity):
+            entry = self.state[vid]
+            return (
+                self.store.eligible(vid, identity)
+                and (vid, identity) not in self.skip_rows
+                and ((vid, identity) in self.blank_rows
+                     or (identity not in entry['success'] and identity not in entry['pending']))
+            )
+
+        if max_videos is None:
+            queues = []
+            for identity, channel in targets.items():
+                order = {key: index for index, key in enumerate(self.channel_rows.get(identity, {}))}
+                pending = [
+                    (vid, video, {identity: channel})
+                    for vid, video in files.items() if eligible(vid, identity)
+                ]
+                pending.sort(key=lambda job: order.get(job[1].stem, len(order)))
+                queues.append(pending)
+            jobs = (job for rotation in zip_longest(*queues) for job in rotation if job is not None)
+        else:
+            # Single-video mode still broadcasts the same video to its eligible channels.
+            jobs = ((vid, video, targets) for vid, video in files.items())
+
+        for vid,video,candidates in jobs:
             if self.stop.is_set(): break
             info=infos[vid];entry=self.state[vid]
             active = {
-                identity: channel for identity, channel in targets.items()
-                if self.store.eligible(vid, identity)
-                and (vid, identity) not in self.skip_rows
-                and identity not in blocked_channels
-                and ((vid, identity) in self.blank_rows
-                     or (identity not in entry['success'] and identity not in entry['pending']))
+                identity: channel for identity, channel in candidates.items()
+                if identity not in blocked_channels and eligible(vid, identity)
             }
             if not active or (max_videos is not None and count >= max_videos):
                 continue
             count += 1
-            self.log(f'LIBRARY: {video.name} -> {len(active)} selected channels')
+            self.log(f'LIBRARY: {video.name} -> {len(active)} eligible channels for this turn')
             data=None
             for identity,c in active.items():
                 if self.stop.is_set(): return

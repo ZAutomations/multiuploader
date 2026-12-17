@@ -137,8 +137,13 @@ class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
         self.log(f'Library: {videos} unique videos; {uploads} successful channel uploads')
 
     def sync_library_only(self):
-        channels = {key: channel for key, channel in self.visible_channels().items()
-                    if channel.get('enabled', True)}
+        visible = self.visible_channels()
+        selected = self.tree.selection()
+        if selected:
+            channels = {key: visible[key] for key in selected if key in visible}
+        else:
+            channels = {key: channel for key, channel in visible.items()
+                        if channel.get('enabled', True)}
         self.sync_tracking_channels(channels)
 
     def sync_new_channel(self, channel_id):
