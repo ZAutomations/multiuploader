@@ -4,6 +4,7 @@ Atomic writes preserve the last good file. SQLite retains results if Excel locks
 """
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment
@@ -11,35 +12,65 @@ from openpyxl.utils.cell import range_boundaries
 from gspread.exceptions import WorksheetNotFound
 
 class LocalWorkbook:
-    def __init__(self, path):
+    def __init__(self, path, *, defer_open=False):
         self.path=Path(path).expanduser().resolve()
         if self.path.suffix.lower() != '.xlsx':
             raise ValueError('Choose an .xlsx workbook')
         self.path.parent.mkdir(parents=True,exist_ok=True)
+        self._batch_workbook = None
+        self._batch_dirty = False
+        if defer_open:
+            return
         if not self.path.exists():
             self.operation(lambda wb: None, write=True)
         else:
             self.operation(lambda wb: None)
 
     def operation(self, action, write=False):
+        if self._batch_workbook is not None:
+            result = action(self._batch_workbook)
+            self._batch_dirty |= write
+            return result
         before=self.path.stat().st_mtime_ns if self.path.exists() else None
         wb=load_workbook(self.path) if before is not None else Workbook()
         if before is None: wb.active.title='Videos'
-        temp=None
         try:
             result=action(wb)
             if write:
-                fd,temp=tempfile.mkstemp(prefix='.uploader-',suffix='.xlsx',dir=self.path.parent)
-                os.close(fd)
-                wb.save(temp)
-                current=self.path.stat().st_mtime_ns if self.path.exists() else None
-                if current != before:
-                    raise RuntimeError('Workbook changed while saving; sync again to preserve your edits')
-                os.replace(temp,self.path)
+                self._save(wb, before)
             return result
         finally:
             wb.close()
-            if temp and os.path.exists(temp):os.unlink(temp)
+
+    def _save(self, workbook, before):
+        fd, temp = tempfile.mkstemp(prefix='.uploader-', suffix='.xlsx', dir=self.path.parent)
+        os.close(fd)
+        try:
+            workbook.save(temp)
+            current = self.path.stat().st_mtime_ns if self.path.exists() else None
+            if current != before:
+                raise RuntimeError('Workbook changed while saving; sync again to preserve your edits')
+            os.replace(temp, self.path)
+        finally:
+            if os.path.exists(temp):
+                os.unlink(temp)
+
+    @contextmanager
+    def batch(self):
+        before = self.path.stat().st_mtime_ns if self.path.exists() else None
+        workbook = load_workbook(self.path) if before is not None else Workbook()
+        if before is None:
+            workbook.active.title = 'Videos'
+        self._batch_workbook = workbook
+        self._batch_dirty = False
+        try:
+            yield self
+            if self._batch_dirty:
+                self._save(workbook, before)
+        finally:
+            self._batch_workbook = None
+            self._batch_dirty = False
+            workbook.close()
 
     def worksheet_titles(self):
         return self.operation(lambda wb:list(wb.sheetnames))

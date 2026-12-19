@@ -41,7 +41,14 @@ def main():
             index = json.loads(index_path.read_text(encoding='utf-8'))
             metadata = {f'tiktok_{key}.mp4': value.get('info', {})
                         for key, value in index.items() if isinstance(value, dict)}
-    BroadcastQueue(backend, state_file, print, stop).run(metadata=metadata, **payload)
+    def report_upload(identity, video_id):
+        print('UPLOAD_CONFIRMED ' + json.dumps([identity, video_id]), flush=True)
+
+    def report_limit(identity, retry_after):
+        print('UPLOAD_LIMIT ' + json.dumps([identity, retry_after]), flush=True)
+
+    BroadcastQueue(backend, state_file, print, stop, on_upload=report_upload,
+                   on_limit=report_limit).run(metadata=metadata, **payload)
 
 
 if __name__ == '__main__':

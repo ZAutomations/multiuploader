@@ -34,7 +34,7 @@ class StudioLayout:
         workspace=tk.Frame(self.paned);activity=tk.Frame(self.paned,height=200)
         self.paned.add(workspace,minsize=260,stretch='always');self.paned.add(activity,minsize=135,stretch='never')
         self.studio_pages={};self.studio_canvases={};self.studio_section_hosts={}
-        for title,subtitle in [('Overview','Manage niche libraries and publish across your channels.'),('Channels','Manage destinations and filter by niche.'),('Libraries','Separate Excel workbooks and media folders for every niche.'),('Settings','Configure credentials, scheduling and connection settings.')]:
+        for title,subtitle in [('Overview','Manage niche libraries and publish across your channels.'),('Channels','Manage destinations and filter by niche.'),('Libraries','Separate Excel workbooks and media folders for every niche.'),('Analytics Dashboard','Performance across your channels and niches.'),('Settings','Configure credentials, scheduling and connection settings.')]:
             page=tk.Frame(workspace);page.grid(row=0,column=0,sticky='nsew')
             canvas=tk.Canvas(page,highlightthickness=0,bd=0);scroll=ttk.Scrollbar(page,orient='vertical',command=canvas.yview)
             scroll.pack(side='right',fill='y');canvas.pack(fill='both',expand=True);canvas.configure(yscrollcommand=scroll.set)
@@ -48,7 +48,7 @@ class StudioLayout:
             sections=tk.Frame(content);sections.pack(fill='both',expand=True)
             self.studio_section_hosts[title]=sections
             self.studio_pages[title]=(page,content);self.studio_canvases[title]=canvas
-            button=tk.Button(self.studio_sidebar,text={'Overview':'◈  Overview','Channels':'▤  Channels','Libraries':'▣  Niche libraries','Settings':'⚙  Settings'}[title],anchor='w',relief='flat',padx=16,pady=12,command=lambda t=title:self.show_studio_page(t))
+            button=tk.Button(self.studio_sidebar,text={'Overview':'◈  Overview','Channels':'▤  Channels','Libraries':'▣  Niche libraries','Analytics Dashboard':'◈  Analytics Dashboard','Settings':'⚙  Settings'}[title],anchor='w',relief='flat',padx=16,pady=12,command=lambda t=title:self.show_studio_page(t))
             button.pack(fill='x',padx=12,pady=4);self.studio_nav[title]=button
             button.configure(cursor='hand2',takefocus=True)
             for event,state in (('<Enter>','hover'),('<Leave>','normal'),('<ButtonPress-1>','pressed'),('<ButtonRelease-1>','hover'),('<FocusIn>','focus'),('<FocusOut>','normal')):
@@ -58,6 +58,7 @@ class StudioLayout:
         self.library_page=self.studio_section_hosts['Libraries']
         overview=self.studio_section_hosts['Overview']
         self.build_stats(overview)
+        self.build_analytics_dashboard(self.studio_section_hosts['Analytics Dashboard'])
         toolbar = tk.Frame(overview)
         self.studio_channel_buttons = tk.Frame(toolbar)
         self.studio_channel_buttons.pack(side='right', anchor='n')
@@ -75,6 +76,9 @@ class StudioLayout:
         self.tree.configure(height=6)
         self.studio_channel_canvas=self.studio_canvases['Overview']
         self.build_settings(self.studio_section_hosts['Settings'])
+        if hasattr(self, 'open_mobile_dashboard'):
+            tk.Button(self.studio_utilities_parent, text='Phone dashboard',
+                      command=self.open_mobile_dashboard).pack(side='left', padx=5, pady=5)
         self.studio_utilities_parent.pack(fill='x',pady=8)
         # The existing channel management widgets live beside Upload Controls.
         self.build_log(activity)
@@ -175,6 +179,9 @@ class StudioLayout:
 
     def show_studio_page(self,title):
         self.studio_current=title
+        if title == 'Analytics Dashboard':
+            self.ensure_analytics_service()
+            self.render_analytics_dashboard()
         self.studio_pages['Overview' if title=='Channels' else title][0].tkraise()
         self.studio_breadcrumb.configure(text='Workspace  /  '+title)
         if hasattr(self,'studio_theme'):self.style_studio_navigation()
@@ -197,7 +204,7 @@ class StudioLayout:
 
     def style_studio_navigation(self):
         bg,panel,field,accent,text,muted=PALETTES[self.studio_theme.get()]
-        colors={'Overview':'#e52d49','Channels':'#3679db','Libraries':'#8056d9','Settings':'#168779'}
+        colors={'Overview':'#e52d49','Channels':'#3679db','Libraries':'#8056d9','Analytics Dashboard':'#2860a4','Settings':'#168779'}
         def mix(first,second,amount):
             a=[int(first[i:i+2],16) for i in (1,3,5)]
             b=[int(second[i:i+2],16) for i in (1,3,5)]

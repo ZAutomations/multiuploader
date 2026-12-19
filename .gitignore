@@ -38,3 +38,10 @@ niche_data/
 # Local source media and workbook cleanup reports
 /Videos/
 *.xlsx.cleanup-tmp.xlsx.inspect.ndjson
+
+# Private phone dashboard snapshots
+/mobile_view_snapshots.json
+/mobile_view_snapshots.tmp
+
+/mobile_pairing.key
+/mobile_dashboard.enabled

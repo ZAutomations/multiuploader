@@ -713,7 +713,7 @@ class TikTokYouTubeGUI:
 
         self.interval_var = tk.StringVar(value=str(self.config.get('channel_interval_minutes', 2)))
         interval_spinbox = tk.Spinbox(
-            interval_setting, from_=0, to=60, textvariable=self.interval_var,
+            interval_setting, from_=0, to=60, increment=0.5, textvariable=self.interval_var,
             font=('Arial', 9), width=5, relief=tk.SOLID, bd=1
         )
         interval_spinbox.pack(side=tk.LEFT, padx=5)
@@ -1043,13 +1043,16 @@ class TikTokYouTubeGUI:
         )
         self.log_text.pack(fill=tk.BOTH, expand=True)
 
-        self.log_text.tag_config('success', foreground='#4ec9b0')
-        self.log_text.tag_config('error', foreground='#f48771')
-        self.log_text.tag_config('warning', foreground='#dcdcaa')
-        self.log_text.tag_config('info', foreground='#9cdcfe')
-        self.log_text.tag_config('green', foreground='#00ff00')  # Bright green for highlights
-        self.log_text.tag_config('red', foreground='#ff0000')  # Bright red for errors
-        self.log_text.tag_config('yellow', foreground='#ffff00')  # Bright yellow for quota warnings
+        self.configure_log_tags(self.log_text, 9)
+
+    @staticmethod
+    def configure_log_tags(widget, font_size):
+        colors = {'success': '#4ec9b0', 'error': '#f48771', 'warning': '#dcdcaa',
+                  'info': '#9cdcfe', 'green': '#00ff00', 'red': '#ff0000',
+                  'yellow': '#ffff00', 'channel': '#e0aaff'}
+        for tag, color in colors.items():
+            widget.tag_config(tag, foreground=color)
+        widget.tag_config('channel', font=('Consolas', font_size, 'bold'))
 
     def log(self, message: str, level: str = 'info'):
         """Add log message"""
@@ -1057,13 +1060,39 @@ class TikTokYouTubeGUI:
 
     def process_logs(self):
         """Process log queue"""
+        import re
+
+        names = {str(channel.get('channel_name') or '').strip()
+                 for channel in self.channels_config.values()}
+        names.discard('')
+        channels = re.compile(r'(?<!\w)(?:' + '|'.join(
+            re.escape(name) for name in sorted(names, key=len, reverse=True)) + r')(?!\w)') if names else None
+        colors = {'91': 'red', '92': 'green', '93': 'yellow'}
+
+        def insert_segment(segment, tag):
+            end = 0
+            if channels and tag != 'red':
+                for match in channels.finditer(segment):
+                    self.log_text.insert(tk.END, segment[end:match.start()], tag)
+                    self.log_text.insert(tk.END, match.group(), 'channel')
+                    end = match.end()
+            self.log_text.insert(tk.END, segment[end:], tag)
+
         try:
             while True:
                 message, level = self.log_queue.get_nowait()
                 timestamp = datetime.now().strftime('%H:%M:%S')
-
-                # Parse ANSI color codes and apply appropriate tags
-                import re
+                plain_message = re.sub(r'\033\[[0-9;]*m', '', message)
+                if level == 'error' or re.search(
+                    r'❌|\b(?:wrong youtube login|wrong authenticated channel|upload blocked|'
+                    r'blocked for this run|token revoked|traceback|cannot read|permission denied|'
+                    r'failed to|exited with code [1-9]\d*|http(?: status)?[: ]+[45]\d\d)\b|'
+                    r'\b(?:failed|error|stopped)[:.!]',
+                    plain_message, re.IGNORECASE,
+                ):
+                    self.log_text.insert(tk.END, f"[{timestamp}] {plain_message}\n", 'red')
+                    self.log_text.see(tk.END)
+                    continue
 
                 # Insert timestamp
                 self.log_text.insert(tk.END, f"[{timestamp}] ", level)
@@ -1076,24 +1105,16 @@ class TikTokYouTubeGUI:
                 for match in re.finditer(ansi_pattern, message):
                     # Insert text before the colored part
                     if match.start() > last_end:
-                        self.log_text.insert(tk.END, message[last_end:match.start()], level)
+                        insert_segment(message[last_end:match.start()], level)
 
                     # Insert colored text with appropriate tag
-                    color_code = match.group(1)
-                    colored_text = match.group(2)
-
-                    if color_code == '92':  # Green
-                        self.log_text.insert(tk.END, colored_text, 'green')
-                    elif color_code == '91':  # Red
-                        self.log_text.insert(tk.END, colored_text, 'red')
-                    elif color_code == '93':  # Yellow
-                        self.log_text.insert(tk.END, colored_text, 'yellow')
+                    insert_segment(match.group(2), colors[match.group(1)])
 
                     last_end = match.end()
 
                 # Insert remaining text
                 if last_end < len(message):
-                    self.log_text.insert(tk.END, message[last_end:], level)
+                    insert_segment(message[last_end:], level)
 
                 self.log_text.insert(tk.END, "\n")
                 self.log_text.see(tk.END)
@@ -1172,27 +1193,23 @@ class TikTokYouTubeGUI:
         )
         fullscreen_log.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        # Configure color tags
-        fullscreen_log.tag_config('success', foreground='#4ec9b0')
-        fullscreen_log.tag_config('error', foreground='#f48771')
-        fullscreen_log.tag_config('warning', foreground='#dcdcaa')
-        fullscreen_log.tag_config('info', foreground='#9cdcfe')
-
-        # Copy current log content
-        current_content = self.log_text.get(1.0, tk.END)
-        fullscreen_log.insert(1.0, current_content)
-        fullscreen_log.see(tk.END)  # Auto-scroll to bottom
+        self.configure_log_tags(fullscreen_log, 10)
 
         # Auto-update function to sync with main log
         def update_fullscreen_log():
             if fullscreen_window.winfo_exists():
                 try:
                     # Get current content from main log
-                    new_content = self.log_text.get(1.0, tk.END)
+                    new_content = self.log_text.get('1.0', 'end-1c')
                     # Only update if content changed
-                    if fullscreen_log.get(1.0, tk.END) != new_content:
+                    if fullscreen_log.get('1.0', 'end-1c') != new_content:
                         fullscreen_log.delete(1.0, tk.END)
                         fullscreen_log.insert(1.0, new_content)
+                        for tag in self.log_text.tag_names():
+                            if tag != 'sel':
+                                ranges = self.log_text.tag_ranges(tag)
+                                if ranges:
+                                    fullscreen_log.tag_add(tag, *ranges)
                         fullscreen_log.see(tk.END)  # Auto-scroll to bottom
                     # Schedule next update
                     fullscreen_window.after(500, update_fullscreen_log)
@@ -1212,13 +1229,18 @@ class TikTokYouTubeGUI:
             self.creds_entry.delete(0, tk.END)
             self.creds_entry.insert(0, folder)
 
+    def upload_interval_minutes(self):
+        from math import isfinite
+
+        minutes = float(self.interval_var.get())
+        if not isfinite(minutes) or minutes < 0:
+            raise ValueError('Upload interval must be a finite, nonnegative number.')
+        return minutes
+
     def save_interval(self):
         """Save upload interval"""
         try:
-            interval_minutes = int(self.interval_var.get())
-            if interval_minutes < 0:
-                messagebox.showerror("Error", "Interval cannot be negative")
-                return
+            interval_minutes = self.upload_interval_minutes()
 
             self.config['channel_interval_minutes'] = interval_minutes
 
@@ -2782,10 +2804,8 @@ class TikTokYouTubeGUI:
 
             # Update backend interval from GUI before starting
             try:
-                gui_interval = int(self.interval_var.get())
-                if gui_interval >= 1:
-                    self.uploader.channel_interval_minutes = gui_interval
-            except:
+                self.uploader.channel_interval_minutes = self.upload_interval_minutes()
+            except ValueError:
                 pass  # Use existing value if GUI value invalid
 
             # RESET to first channel when starting automation
@@ -2945,10 +2965,8 @@ class TikTokYouTubeGUI:
 
         # Update backend interval from GUI before starting
         try:
-            gui_interval = int(self.interval_var.get())
-            if gui_interval >= 1:
-                self.uploader.channel_interval_minutes = gui_interval
-        except:
+            self.uploader.channel_interval_minutes = self.upload_interval_minutes()
+        except ValueError:
             pass  # Use existing value if GUI value invalid
 
         # Get phase selection

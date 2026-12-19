@@ -29,6 +29,59 @@ class ResumeTests(unittest.TestCase):
         self.backend=Backend()
         self.channels={'a':{'channel_id':'a'},'b':{'channel_id':'b'}}
     def queue(self):return BroadcastQueue(self.backend,self.root/'state.json',lambda *a:None)
+
+    def test_daily_limit_is_persisted_and_video_can_retry_after_reset(self):
+        from datetime import datetime, timedelta
+        from local_workbook import LocalWorkbook
+
+        (self.source / 'one.mp4').write_bytes(b'one')
+        path = self.root / 'library.xlsx'
+        upload = self.backend.upload_to_youtube
+        attempts = []
+
+        def attempt(channel, *args):
+            attempts.append(channel['channel_id'])
+            if channel['channel_id'] == 'a':
+                self.backend.last_upload_limit_rejected = True
+                return None
+            self.backend.last_upload_limit_rejected = False
+            return upload(channel, *args)
+
+        self.backend.get_quota_cooldown_remaining = lambda _: 24
+        self.backend.upload_to_youtube = attempt
+        for _ in range(2):
+            self.queue().run(self.source, self.root / 'archive', self.channels, excel_path=path)
+        self.assertEqual(attempts, ['a', 'b'])
+        book = LocalWorkbook(path)
+        self.assertEqual(book.worksheet('a').get_all_values()[1], ['one', 'one.mp4', 'one'])
+        book.worksheet('Upload Limits').batch_update([{
+            'range': 'C2', 'values': [[(datetime.now() - timedelta(minutes=1)).isoformat()]]
+        }])
+        self.backend.upload_to_youtube = upload
+        self.queue().run(self.source, self.root / 'archive', self.channels, excel_path=path)
+        self.assertEqual([channel for _, channel, _ in self.backend.calls], ['b', 'a'])
+
+    def test_excel_sync_saves_once_and_unchanged_sync_does_not_save(self):
+        from local_workbook import LocalWorkbook
+        from openpyxl import load_workbook
+
+        for name in ('one', 'two'):
+            (self.source / f'{name}.mp4').write_bytes(name.encode())
+        path = self.root / 'library.xlsx'
+        save = LocalWorkbook._save
+        with patch.object(LocalWorkbook, '_save', autospec=True, side_effect=save) as saves:
+            for expected_saves in (1, 1):
+                self.queue().run(self.source, self.root / 'archive', self.channels,
+                                 excel_path=path, ingest_only=True)
+                self.assertEqual(saves.call_count, expected_saves)
+        workbook = load_workbook(path, read_only=True)
+        try:
+            self.assertEqual(workbook.sheetnames, ['Videos', 'a', 'b'])
+            for sheet in workbook:
+                self.assertEqual([row[0] for row in list(sheet.values)[1:]], ['one', 'two'])
+        finally:
+            workbook.close()
+        self.assertEqual(self.backend.calls, [])
     def test_resume_skips_completed_and_failed_thumbnails_new_channel_gets_library(self):
         for name in ('one','two'):
             (self.source/f'{name}.mp4').write_bytes(name.encode())

@@ -61,6 +61,7 @@ class NicheMixin:
         self.tree.configure(columns=('Status','Channel','Token Age','Last Upload','Niche'))
         for column in ('Status','Channel','Token Age','Last Upload','Niche'):
             self.tree.heading(column,text=column)
+        self.tree.heading('Last Upload', text='Uploads This Session')
         self.tree.column('Status',width=65,stretch=False)
         self.tree.column('Channel',width=250)
         self.tree.column('Niche',width=130)

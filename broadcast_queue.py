@@ -13,19 +13,27 @@ EXTENSIONS = {'.mp4','.mov','.avi','.mkv','.flv','.webm','.m4v'}
 FMT = '%d-%b-%Y %I:%M %p'
 HEADERS = ['video_id','filename','title','description','thumbnail','yt_video_url','youtube_id','upload_time','schedual_time','status','thumbnail_status','error']
 MASTER_HEADERS = ['video_id','filename','title','description','thumbnail','source_url','tags']
+LIMIT_TAB = 'Upload Limits'
+LIMIT_HEADERS = ['channel_id', 'channel', 'retry_after']
+
+def normalize_header(value):
+    return str(value).strip().strip('\ufeff\u200b').strip().lower()
+
 
 def read_rows(ws, rows=None):
     if rows is None:
         rows = ws.get_all_values()
     if not rows:
         return {}
-    headers=[str(h).strip().lower() for h in rows[0]]
+    headers=[normalize_header(h) for h in rows[0]]
     return {str(r[0]).strip(): dict(zip(headers, r)) for r in rows[1:] if r and r[0]}
 
 class BroadcastQueue:
-    def __init__(self, backend, state_file, log=print, stop=None):
+    def __init__(self, backend, state_file, log=print, stop=None, on_upload=None, on_limit=None):
         self.backend, self.path, self.log = backend, Path(state_file), log
         self.stop = stop or threading.Event()
+        self.on_upload = on_upload
+        self.on_limit = on_limit
         self.store = LibraryStore(self.path.with_name('library.sqlite3'), self.path)
         self.state = self.store.load_state()
         self.book = None
@@ -53,8 +61,21 @@ class BroadcastQueue:
         except WorksheetNotFound:
             ws = self.book.add_worksheet(title=title, rows=1000, cols=max(12,len(headers)))
         rows = ws.get_all_values()
-        if rows and rows[0] != headers:
-            raise ValueError(f'Tab {title} has different columns; preserve/rename it before using this library tab')
+        if rows:
+            actual = [normalize_header(value) for value in rows[0]]
+            while actual and not actual[-1]:
+                actual.pop()
+            expected = [normalize_header(value) for value in headers]
+            if actual != expected:
+                differences = []
+                for index in range(max(len(actual), len(expected))):
+                    found = actual[index] if index < len(actual) else ''
+                    required = expected[index] if index < len(expected) else ''
+                    if found != required:
+                        cell = f'{self.column_name(index + 1)}1'
+                        original = ascii(rows[0][index]) if index < len(rows[0]) else '(missing)'
+                        differences.append(f'{cell}: expected {required or "(blank)"}, found {original}')
+                raise ValueError(f'Tab {title} header mismatch: ' + '; '.join(differences))
         if not rows:
             ws.append_row(headers, value_input_option='RAW')
         self.sheets[title] = ws
@@ -107,7 +128,12 @@ class BroadcastQueue:
         if len(matches)>1:
             raise ValueError(f'Duplicate video ID in {ws.title}: {values[0]}')
         if matches:
-            ws.batch_update([{'range': f'A{matches[0]}:{self.column_name(len(headers))}{matches[0]}', 'values':[values]}],value_input_option='RAW')
+            row_number = matches[0]
+            current = rows[row_number - 1][:len(headers)]
+            current += [''] * (len(headers) - len(current))
+            desired = [str(value) if value is not None else '' for value in values]
+            if current != desired:
+                ws.batch_update([{'range': f'A{row_number}:{self.column_name(len(headers))}{row_number}', 'values':[values]}],value_input_option='RAW')
         else:
             ws.append_row(values,value_input_option='RAW')
 
@@ -223,6 +249,19 @@ class BroadcastQueue:
         return next_time.strftime(FMT)
 
     def run(self, source, uploaded, channels, delay=0, use_sheets=False, metadata=None, max_videos=None, ingest_only=False, excel_path=None):
+        options = dict(delay=delay, use_sheets=use_sheets, metadata=metadata,
+                       max_videos=max_videos, ingest_only=ingest_only, excel_path=excel_path)
+        if ingest_only and excel_path:
+            from local_workbook import LocalWorkbook
+            with LocalWorkbook(excel_path, defer_open=True).batch() as workbook:
+                self._run(source, uploaded, channels, workbook=workbook, **options)
+            if not self.stop.is_set():
+                self.log("Library sync finished; upload phase skipped.")
+            return
+        self._run(source, uploaded, channels, **options)
+
+    def _run(self, source, uploaded, channels, delay, use_sheets, metadata, max_videos,
+             ingest_only, excel_path, workbook=None):
         source, uploaded=Path(source).resolve(),Path(uploaded).resolve()
         if not source.is_dir(): raise ValueError('Shared library folder does not exist')
         targets={}
@@ -246,7 +285,11 @@ class BroadcastQueue:
                 raise ValueError(f'Two different videos have the same title ID: {p.stem}')
             files[vid]=p
         legacy_metadata={}
-        if excel_path:
+        if workbook is not None:
+            self.book = workbook
+            self.master = read_rows(self.master_worksheet())
+            self.log(f'Local Excel tracking: {workbook.path}')
+        elif excel_path:
             from local_workbook import LocalWorkbook
             try:
                 self.book=LocalWorkbook(excel_path)
@@ -336,9 +379,38 @@ class BroadcastQueue:
                                     {} if blank else entry['success'].get(identity, {}),
                                     None if blank else entry['pending'].get(identity))
         if ingest_only:
-            self.log("Library sync finished; upload phase skipped.")
+            if workbook is None:
+                self.log("Library sync finished; upload phase skipped.")
             return
         blocked_channels=set()
+        limits = {}
+        if excel_path and self.book and LIMIT_TAB in self.book.worksheet_titles():
+            for identity, row in read_rows(self.book.worksheet(LIMIT_TAB)).items():
+                try:
+                    limits[identity] = datetime.fromisoformat(row.get('retry_after', ''))
+                except ValueError:
+                    self.log(f'Invalid upload limit reset time for {identity}')
+
+        def pause_channel(identity, channel, retry_after):
+            name = channel.get('channel_name', identity)
+            if self.on_limit:
+                self.on_limit(identity, retry_after.isoformat())
+            self.log(f'Upload cooldown: {name}, retry after {retry_after.strftime(FMT)}; other channels continue')
+            if excel_path and self.book and limits.get(identity) != retry_after:
+                try:
+                    ws = self.worksheet(LIMIT_TAB, LIMIT_HEADERS)
+                    self.upsert(ws, LIMIT_HEADERS, [identity, name, retry_after.isoformat()])
+                except Exception as error:
+                    self.log(f'Could not save Excel cooldown for {name}: {error}')
+            limits[identity] = retry_after
+
+        for identity, channel in targets.items():
+            retry_after = limits.get(identity)
+            if retry_after and retry_after > datetime.now():
+                pause_channel(identity, channel, retry_after)
+            elif self.backend.is_channel_in_quota_cooldown(channel['channel_id']):
+                hours = self.backend.get_quota_cooldown_remaining(channel['channel_id'])
+                pause_channel(identity, channel, datetime.now() + timedelta(hours=hours))
         upload_attempted=False
         count=0
         def eligible(vid, identity):
@@ -370,7 +442,9 @@ class BroadcastQueue:
             info=infos[vid];entry=self.state[vid]
             active = {
                 identity: channel for identity, channel in candidates.items()
-                if identity not in blocked_channels and eligible(vid, identity)
+                if identity not in blocked_channels
+                and limits.get(identity, datetime.min) <= datetime.now()
+                and eligible(vid, identity)
             }
             if not active or (max_videos is not None and count >= max_videos):
                 continue
@@ -403,6 +477,12 @@ class BroadcastQueue:
                     upload_attempted=True
                     result=self.backend.upload_to_youtube(c,data,info,schedule)
                     if not result or not result.get('youtube_id'):
+                        if getattr(self.backend, 'last_upload_limit_rejected', False):
+                            entry['pending'].pop(identity, None)
+                            self.save()
+                            hours = self.backend.get_quota_cooldown_remaining(c['channel_id'])
+                            pause_channel(identity, c, datetime.now() + timedelta(hours=hours))
+                            continue
                         entry['pending'][identity]['error']=getattr(self.backend,'last_upload_error','Upload not confirmed')
                         if 'wrong youtube login' in entry['pending'][identity]['error'].lower():
                             blocked_channels.add(identity)
@@ -411,6 +491,8 @@ class BroadcastQueue:
                     result=dict(result,scheduled_time=schedule,upload_time=datetime.now().strftime(FMT))
                     self.store.set_video_owner(result['youtube_id'],identity)
                     entry['success'][identity]=result;entry['pending'].pop(identity,None);self.save()
+                    if self.on_upload:
+                        self.on_upload(identity, result['youtube_id'])
                     self.channel_schedules.setdefault(identity, []).append(datetime.strptime(schedule, FMT))
                     self.mirror(video,info,identity,c,result)
                     self.log(f'Uploaded to {c.get("channel_name",identity)}: {result["youtube_url"]}')

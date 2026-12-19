@@ -1402,6 +1402,7 @@ class TikTokYouTubeUploader:
     ) -> Optional[Dict]:
         """Upload video to YouTube"""
         self.last_upload_error = ''
+        self.last_upload_limit_rejected = False
         try:
             print(f"  📤 Uploading to YouTube...")
 
@@ -1550,11 +1551,12 @@ class TikTokYouTubeUploader:
                     errors = error_details['error'].get('errors', [])
                     for err in errors:
                         reason = err.get('reason', '').lower()
+                        if reason == 'uploadlimitexceeded':
+                            self.last_upload_limit_rejected = True
                         print(f"  🔍 Error reason: {reason}")
                         if reason in ['quotaexceeded', 'dailylimitexceeded', 'ratelimitexceeded', 'userratelimitexceeded', 'uploadlimitexceeded']:
                             is_quota_error = True
                             print(f"  {Colors.RED}⚠️  Quota error reason detected: {reason}{Colors.RESET}")
-                            break
             except:
                 pass
 

@@ -19,19 +19,11 @@ BASE = Path(__file__).resolve().parent
 class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
     def log(self, message, level='info'):
         # Worker stdout carries plain text; restore the original GUI highlights.
-        import re
         if level == 'info' and any(marker in message for marker in (
                 'CHANNEL:', 'Schedule ', 'Local time:', 'UTC time:',
                 'Upload started', 'Upload progress:', 'Uploaded successfully!',
                 'Uploaded to ', 'Verified destination channel:', 'Thumbnail set:')):
             level = 'green'
-        if '\033[' not in message:
-            names = sorted({str(c.get('channel_name', '')).strip()
-                            for c in getattr(self, 'channels_config', {}).values()
-                            if c.get('channel_name')}, key=len, reverse=True)
-            if names:
-                pattern = r'(?<!\w)(' + '|'.join(re.escape(name) for name in names) + r')(?!\w)'
-                message = re.sub(pattern, lambda match: '\033[92m' + match.group(0) + '\033[0m', message)
         super().log(message, level)
 
     def build_controls(self, parent):
@@ -42,6 +34,8 @@ class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
         self._closing = False
         self._selected_targets = None
         self._one_video = False
+        self.session_uploads = {}
+        self.session_limits = {}
         settings = BASE / 'broadcast_config.json'
         self.broadcast_config = json.loads(settings.read_text(encoding='utf-8-sig')) if settings.exists() else {}
         initial_source=self.broadcast_config.get('source','')
@@ -74,6 +68,9 @@ class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
         tk.Button(tracking,text='Choose workbook…',command=self.browse_excel).pack(anchor='w')
         self.install_niche_settings(host)
         self.ingest_requested=False
+        if (BASE / 'mobile_dashboard.enabled').is_file():
+            self.root.after_idle(self.restore_mobile_dashboard)
+
 
     def save_shared_folder(self):
         folder=self.source_var.get().strip()
@@ -192,6 +189,9 @@ class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
             by_name={c.get('channel_name'):self.niches.get(c.get('niche_id'),{}).get('name','Default') for c in self.channels_config.values()}
             for item in self.tree.get_children():
                 values=list(self.tree.item(item)['values'])[:4]
+                channel = self.channels_config[item]
+                identity = channel.get('youtube_channel_id') or channel.get('channel_id') or item
+                values[3] = self.session_upload_text(identity)
                 self.tree.item(item,values=values+[by_name.get(values[1],'Default')])
         if not hasattr(self, 'broadcast_choices'):
             return
@@ -298,9 +298,8 @@ class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
             return
         try:
             self.sync_shared_source()
-            delay = float(self.interval_var.get()) * 60
-            if delay < 0:
-                raise ValueError('Delay must be nonnegative')
+            interval_minutes = self.upload_interval_minutes()
+            delay = interval_minutes * 60
             username = self.tiktok_var.get().strip().lstrip('@')
             source, uploaded = self.source_var.get().strip(), self.uploaded_var.get().strip()
             if username:
@@ -350,7 +349,7 @@ class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
         cfg.update({
             'credentials_folder': self.creds_entry.get().strip(),
             'spreadsheet_url': self.sheets_entry.get().strip(),
-            'channel_interval_minutes': int(float(self.interval_var.get())),
+            'channel_interval_minutes': interval_minutes,
             'schedule_gap_min_hours': float(self.min_hours_var.get()),
             'schedule_gap_max_hours': float(self.max_hours_var.get()),
             'schedule_gap_random_minutes': float(self.random_minutes_var.get()),
@@ -378,7 +377,224 @@ class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
             messagebox.showerror('Niche settings',str(error));return
         self.launch_queue(jobs)
 
+    def build_analytics_dashboard(self, parent):
+        from tkinter import ttk
+        self.analytics_filter = tk.StringVar(value='All channels')
+        selector = ttk.Combobox(parent, textvariable=self.analytics_filter, state='readonly',
+                                values=['All channels'])
+        selector.pack(anchor='w', pady=(0, 8))
+        self.analytics_selector = selector
+        selector.bind('<<ComboboxSelected>>', lambda _: self.render_analytics_dashboard())
+        columns = ('channel', 'niche', 'views', 'watch', 'subscribers', 'recent', 'status')
+        self.analytics_tree = ttk.Treeview(parent, columns=columns, show='headings', height=8)
+        for col, label, width in zip(columns,
+                ('Channel', 'Niche', 'Views · 28d', 'Watch hrs · 28d', 'Net subs · 28d', 'Est. views · 48h', 'Status'),
+                (170, 100, 95, 100, 95, 110, 115)):
+            self.analytics_tree.heading(col, text=label)
+            self.analytics_tree.column(col, width=width, minwidth=60)
+        self.analytics_tree.pack(fill='x')
+        self.analytics_tree.bind('<<TreeviewSelect>>', lambda _: self.render_channel_analytics())
+        self.analytics_detail = tk.Label(parent, text='Select a channel to view its analytics.',
+                                         justify='left', anchor='w', wraplength=690)
+        self.analytics_detail.pack(fill='x', pady=12)
+        tk.Button(parent, text='Phone dashboard', command=self.open_mobile_dashboard).pack(anchor='w')
+
+    def ensure_analytics_service(self):
+        from mobile_dashboard import MobileDashboard
+        if not getattr(self, 'mobile_dashboard', None):
+            self.mobile_dashboard = MobileDashboard(BASE, serve=False)
+            self.poll_mobile_dashboard()
+        return self.mobile_dashboard
+
+    def render_analytics_dashboard(self):
+        dashboard = getattr(self, 'mobile_dashboard', None)
+        if not dashboard:
+            return
+        with dashboard.lock:
+            channels = list(dashboard.state['channels'])
+            analytics = dict(dashboard.analytics)
+        self.analytics_selector.configure(values=['All channels', *sorted({c['niche'] for c in channels})])
+        chosen = self.analytics_filter.get()
+        rows = {c['id']: c for c in channels if chosen == 'All channels' or c['niche'] == chosen}
+        tree = self.analytics_tree
+        for item in tree.get_children():
+            if item not in rows:
+                tree.delete(item)
+        for key, channel in rows.items():
+            data = analytics.get(key, {})
+            values = (channel['name'], channel['niche'],
+                      *(self.analytics_number(data.get(k)) for k in ('views', 'hours', 'subs', 'views48')),
+                      'In active queue' if channel.get('in_queue') else
+                      'Disabled' if not channel['enabled'] else
+                      'Needs attention' if data.get('error') else
+                      'Ready' if data.get('through') else 'Loading')
+            if tree.exists(key):
+                tree.item(key, values=values)
+            else:
+                tree.insert('', 'end', iid=key, values=values)
+        self.render_channel_analytics()
+
+    @staticmethod
+    def analytics_number(value):
+        return '—' if value is None else f'{float(value):,g}' if isinstance(value, float) else f'{int(value):,}'
+
+    def render_channel_analytics(self):
+        selection = self.analytics_tree.selection()
+        if not selection:
+            self.analytics_detail.configure(text='Select a channel to view its analytics.')
+            return
+        dashboard = self.mobile_dashboard
+        with dashboard.lock:
+            data = dict(dashboard.analytics.get(selection[0], {}))
+        rows = []
+        if data.get('through'):
+            rows.extend([f"Processed period  {data['from_date']} to {data['through']}",
+                         f"Total subscribers  {self.analytics_number(data.get('subscribers'))}"])
+            daily = data.get('daily', [])[-7:]
+            rows.extend(['Recent daily views', '  ·  '.join(f'{row[0][5:]}  {row[1]:,}' for row in daily)])
+        if data.get('top'):
+            rows.append('Top videos by views')
+            rows.extend(f"• {video['title']}  ({video['views']:,})" for video in data['top'][:5])
+        if data.get('recent'):
+            rows.append('Latest published content')
+            rows.extend(f"• {video['title']}  ({int(video['stats'].get('viewCount', 0)):,} views)"
+                        for video in data['recent'][:5])
+        if data.get('error'):
+            rows.append(data['error'])
+        self.analytics_detail.configure(text='\n'.join(rows) or 'Loading channel analytics…')
+
+    def restore_mobile_dashboard(self):
+        try:
+            self.ensure_analytics_service().start_server()
+        except OSError as error:
+            self.log(f'Phone dashboard could not start: {error}', 'error')
+
+    def open_mobile_dashboard(self):
+        import subprocess
+        import ipaddress
+
+        dashboard = self.ensure_analytics_service()
+        try:
+            dashboard.start_server()
+            (BASE / 'mobile_dashboard.enabled').touch()
+        except OSError as error:
+            messagebox.showerror('Phone dashboard', str(error))
+            return
+        try:
+            command = (
+                "$physical = @(Get-NetAdapter -Physical | Where-Object Status -eq Up | "
+                "Select-Object -ExpandProperty ifIndex); "
+                "Get-NetIPConfiguration | Where-Object { $_.InterfaceIndex -in $physical "
+                "-and $_.IPv4DefaultGateway } | ForEach-Object { $_.IPv4Address.IPAddress }"
+            )
+            result = subprocess.run(
+                ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
+                capture_output=True, text=True, check=True, timeout=15,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            address = next(str(ip) for line in result.stdout.splitlines() if line.strip()
+                           for ip in [ipaddress.IPv4Address(line.strip())] if not ip.is_loopback)
+        except (OSError, ValueError, StopIteration, subprocess.SubprocessError):
+            messagebox.showerror('Phone dashboard', 'No active Wi-Fi or Ethernet address found. Connect this PC to the same network as your phone.')
+            return
+        url = f'http://{address}:{dashboard.server.server_port}/#{dashboard.token}'
+        window = tk.Toplevel(self.root)
+        window.title('Private phone dashboard')
+        tk.Label(window, text='Open this private link on the same trusted Wi-Fi.').pack(padx=16, pady=10)
+        entry = tk.Entry(window, width=78)
+        entry.insert(0, url)
+        entry.configure(state='readonly')
+        entry.pack(padx=16, pady=5)
+
+        def copy_link():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(url)
+
+        tk.Button(window, text='Copy link', command=copy_link).pack(side='left', padx=16, pady=12)
+        tk.Button(window, text='Turn off dashboard',
+                  command=lambda: (self.disable_mobile_dashboard(forget=True), window.destroy())).pack(side='right', padx=16)
+
+    def disable_mobile_dashboard(self, forget=False):
+        if forget:
+            (BASE / 'mobile_dashboard.enabled').unlink(missing_ok=True)
+        dashboard = getattr(self, 'mobile_dashboard', None)
+        if dashboard:
+            dashboard.close()
+
+    def poll_mobile_dashboard(self):
+        import queue
+
+        dashboard = getattr(self, 'mobile_dashboard', None)
+        if not dashboard or self._closing:
+            return
+        message = None
+        try:
+            action, ids = dashboard.commands.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            try:
+                if action == 'stop':
+                    self.stop_automation()
+                    message = 'Stop requested.'
+                else:
+                    self.start_mobile_channels(ids)
+                    message = 'Upload queue started.'
+            except (ValueError, OSError) as error:
+                message = str(error)
+        credentials = self.uploader.credentials_folder if self.uploader else None
+        dashboard.poll(self.channels_config, credentials, self.is_running, message, getattr(self, 'niches', {}),
+                       getattr(self, 'analytics_active_ids', ()) if self.is_running else ())
+        if getattr(self, 'studio_current', None) == 'Analytics Dashboard':
+            self.render_analytics_dashboard()
+        self.root.after(1000, self.poll_mobile_dashboard)
+
+    def start_mobile_channels(self, ids):
+        if self.is_running or (self.automation_thread and self.automation_thread.is_alive()):
+            raise ValueError('The upload queue is already active.')
+        if not self.uploader:
+            raise ValueError('Wait for MultiUploader to finish loading on the PC.')
+        channels = {key: dict(self.channels_config[key]) for key in ids
+                    if key in self.channels_config and self.channels_config[key].get('enabled', True)}
+        if not channels or set(channels) != set(ids):
+            raise ValueError('Select enabled channels.')
+        for key, channel in channels.items():
+            state = self.niche_state_path(channel.get('niche_id', 'default'))
+            identity = channel.get('youtube_channel_id') or channel.get('channel_id') or key
+            state.parent.mkdir(parents=True, exist_ok=True)
+            if not LibraryStore(state.with_name('library.sqlite3'), state).known(identity):
+                raise ValueError(f"Run Sync Videos for {channel.get('channel_name', key)} on the PC first.")
+        delay = self.upload_interval_minutes() * 60
+        jobs = self.niche_jobs(channels, dict(delay=delay, max_videos=None, ingest_only=False))
+        self.launch_queue(jobs)
+
+    def session_upload_text(self, identity):
+        from datetime import datetime
+        count = len(self.session_uploads.get(identity, ()))
+        retry_after = self.session_limits.get(identity)
+        if retry_after and retry_after > datetime.now():
+            return f'{count} · Limit until {retry_after:%d %b %H:%M}'
+        return str(count)
+
+    def update_session_upload_cell(self, identity):
+        for key, channel in self.channels_config.items():
+            destination = channel.get('youtube_channel_id') or channel.get('channel_id') or key
+            if destination == identity and self.tree.exists(key):
+                self.tree.set(key, 'Last Upload', self.session_upload_text(identity))
+
+    def record_session_upload(self, identity, video_id):
+        self.session_uploads.setdefault(identity, set()).add(video_id)
+        self.update_session_upload_cell(identity)
+
+    def record_session_limit(self, identity, timestamp):
+        from datetime import datetime
+        retry_after = datetime.fromisoformat(timestamp)
+        self.session_limits[identity] = retry_after
+        self.update_session_upload_cell(identity)
+        delay_ms = max(1, int((retry_after - datetime.now()).total_seconds() * 1000) + 1)
+        self.root.after(delay_ms, self.update_session_upload_cell, identity)
+
     def launch_queue(self, jobs):
+        self.analytics_active_ids = {key for job in jobs for key in job.get('channels', {})}
         self.broadcast_stop.clear()
         if self.uploader:
             self.uploader.stop_requested = False
@@ -387,15 +603,28 @@ class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
         self.btn_stop.config(state='normal')
         self.queue_process = QueueProcess(self.broadcast_stop)
 
+        def worker_log(message):
+            if message.startswith('UPLOAD_CONFIRMED '):
+                identity, video_id = json.loads(message.split(' ', 1)[1])
+                self.root.after(0, self.record_session_upload, identity, video_id)
+            elif message.startswith('UPLOAD_LIMIT '):
+                identity, timestamp = json.loads(message.split(' ', 1)[1])
+                self.root.after(0, self.record_session_limit, identity, timestamp)
+            else:
+                self.log(message)
+
         def worker():
             try:
+                if len(jobs) > 1:
+                    self.log('Niche queue order: ' + ' → '.join(job['niche_name'] for job in jobs))
                 for job in jobs:
                     if self.broadcast_stop.is_set():break
                     self.log(f"Niche: {job['niche_name']} | Excel: {job.get('excel_path')} | Folder: {job['source']}")
-                    self.queue_process.run(job, self.log)
-            except Exception as error:
-                if not self.broadcast_stop.is_set():
-                    self.log(f'Queue stopped: {error}', 'error')
+                    try:
+                        self.queue_process.run(job, worker_log)
+                    except Exception as error:
+                        if not self.broadcast_stop.is_set():
+                            self.log(f"Niche {job['niche_name']} stopped: {error}", 'error')
             finally:
                 self.root.after(0, self.finish_broadcast)
         self.automation_thread = threading.Thread(target=worker, daemon=True)
@@ -405,6 +634,7 @@ class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
         if self._closing:
             return
         self._closing = True
+        self.disable_mobile_dashboard()
         self.stop_automation()
         self.btn_start.config(state='disabled')
         self.status_label.config(text='Cancelling upload and closing...')

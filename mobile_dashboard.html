@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MultiUploader Studio</title>
+<style>
+:root{color-scheme:dark;font:15px system-ui;background:#101216;color:#f3f4f6}body{max-width:1050px;margin:auto;padding:20px}h1{margin:0 0 4px}small,p{color:#abb3c1}section,article{background:#1a1e25;border:1px solid #333945;border-radius:14px;padding:16px;margin-block:12px}.cards,.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}.metrics strong{display:block;font-size:1.35rem;margin:5px 0}.card{margin:0}button,a{color:#a5caff}button{padding:10px 13px;background:#242d3b;border:1px solid #49536b;border-radius:8px;cursor:pointer}button:disabled{opacity:.45}input{accent-color:#8ab4ff}label{display:block;margin:10px 0}.chart{display:flex;height:115px;gap:3px;align-items:end;margin-top:14px}.bar{background:#8ab4ff;flex:1;min-width:0;border-radius:3px 3px 0 0}ol{padding-left:22px}li{margin:10px 0}a{overflow-wrap:anywhere}.recent{padding:12px 0;border-top:1px solid #333945}.recent summary{cursor:pointer;font-weight:650}.hero{font-size:1.7rem;margin:0}.muted{color:#abb3c1}
+</style>
+<header><h1>MultiUploader Studio</h1><small>Channel analytics and desktop automation</small></header>
+<section><strong id="run">Connecting…</strong><p id="message"></p><button id="start" disabled>Start selected channels</button> <button id="stop" disabled>Stop automation</button></section>
+<label>Niche <select id="niche"><option value="">All channels</option></select></label><div id="cards" class="cards"></div><div id="detail"></div>
+<script>
+const token=location.hash.slice(1)||localStorage.getItem('pairing')||'';
+if(location.hash){localStorage.setItem('pairing',token);history.replaceState(null,'','/');}
+const selected=new Set(), expanded=new Set();
+let active=null, latest=null;
+const el=id=>document.getElementById(id);
+const node=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
+const number=n=>n==null?'—':Number(n).toLocaleString();
+async function api(path,options={}){
+ const response=await fetch(path,{...options,headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'}});
+ const data=await response.json();
+ if(!response.ok)throw Error(data.error);
+ return data;
+}
+function metrics(a){
+ const box=node('div');box.className='metrics';
+ for(const [label,value] of [['Views · 28 days',a.views],['Watch hours',a.hours],['Net subscribers',a.subs],['Est. views · 48h',a.views48]]){
+  const item=node('div',label);item.append(node('strong',number(value)));box.append(item);
+ }
+ return box;
+}
+function render(){
+ const {channels,analytics,running,message}=latest;
+ el('run').textContent=running?'Automation active':'Automation idle';
+ el('message').textContent=message;
+ el('start').disabled=running||!selected.size;
+ el('stop').disabled=!running;
+ const filter=el('niche'), current=filter.value;
+ const niches=[...new Set(channels.map(channel=>channel.niche))].sort();
+ filter.replaceChildren(new Option('All channels',''),...niches.map(niche=>new Option(niche,niche)));
+ filter.value=niches.includes(current)?current:'';
+ el('cards').replaceChildren();
+ for(const channel of channels.filter(c=>!filter.value||c.niche===filter.value)){
+  const a=analytics[channel.id]||{},card=node('article');card.className='card';
+  const label=node('label'), check=node('input');check.type='checkbox';check.checked=selected.has(channel.id);check.disabled=!channel.enabled;
+  check.onchange=()=>{check.checked?selected.add(channel.id):selected.delete(channel.id);render();};
+  label.append(check,' '+channel.name,node('small',' · '+channel.niche+(channel.in_queue?' · In active queue':channel.enabled?'':' · Disabled')));
+  const open=node('button','View analytics');open.onclick=()=>{active=channel.id;render();el('detail').scrollIntoView({block:'start'});};
+  card.append(label,metrics(a),open,node('p',a.error|| (a.through?'Data through '+a.through:'Loading analytics…')));
+  el('cards').append(card);
+ }
+ const channel=channels.find(c=>c.id===active);
+ el('detail').replaceChildren();
+ if(!channel)return;
+ const a=analytics[active]||{},detail=node('section');
+ detail.append(node('h2',channel.name),node('div',number(a.subscribers)+' total subscribers'),node('h3','Channel analytics'),metrics(a),node('p',a.through?'Processed data from '+a.from_date+' to '+a.through:(a.error||'Loading analytics…')));
+ detail.append(node('p',a.views48==null?'The 48-hour estimate appears after enough local snapshots have accumulated.':'48-hour views estimated from channel snapshots.'));
+ const chart=node('div');chart.className='chart';
+ const max=Math.max(1,...(a.daily||[]).map(row=>row[1]));
+ for(const row of (a.daily||[])){
+  const bar=node('div');bar.className='bar';bar.style.height=Math.max(2,row[1]/max*100)+'%';bar.title=row[0]+' · '+number(row[1])+' views';chart.append(bar);
+ }
+ if(a.daily?.length)detail.append(node('h3','Daily views'),chart);
+ if(a.recent?.length){
+  detail.append(node('h3','Latest published content'));
+  for(const video of a.recent){
+   const row=node('details'),summary=node('summary',video.title);
+   row.className='recent';row.open=expanded.has(video.id);row.ontoggle=()=>row.open?expanded.add(video.id):expanded.delete(video.id);
+   const stats=video.stats;
+   row.append(summary,node('small',new Date(video.date).toLocaleDateString()),
+              node('p',number(stats.viewCount)+' views · '+number(stats.likeCount)+' likes · '+number(stats.commentCount)+' comments'));
+   const link=node('a','Watch on YouTube');link.href='https://www.youtube.com/watch?v='+encodeURIComponent(video.id);link.target='_blank';link.rel='noopener';row.append(link);detail.append(row);
+  }
+ }
+ if(a.top?.length){
+  const list=node('ol');
+  for(const video of a.top){const item=node('li'),link=node('a',video.title);link.href='https://www.youtube.com/watch?v='+encodeURIComponent(video.id);link.target='_blank';link.rel='noopener';item.append(link,' · '+number(video.views)+' views');list.append(item);}
+  detail.append(node('h3','Top videos'),list);
+ }
+ if(channel.youtube_id){const studio=node('a','Open YouTube Studio');studio.href='https://studio.youtube.com/channel/'+encodeURIComponent(channel.youtube_id)+'/analytics';studio.target='_blank';studio.rel='noopener';detail.append(studio);}
+ el('detail').append(detail);
+}
+async function refresh(){try{latest=await api('/api/status');render();}catch(e){el('message').textContent=e.message;}}
+async function command(action){
+ try{await api('/api/'+action,{method:'POST',body:JSON.stringify({channels:[...selected]})});el('message').textContent='Request queued on the PC.';}catch(e){el('message').textContent=e.message;}
+}
+el('start').onclick=()=>command('start');el('stop').onclick=()=>command('stop');
+el('niche').onchange=()=>render();
+refresh();setInterval(refresh,3000);
+</script>
+</html>
