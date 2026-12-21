@@ -429,7 +429,9 @@ class TikTokYouTubeUploader:
                         print(f"{Colors.RED}❌ Missing credentials: {creds_file}{Colors.RESET}")
                         return None
 
-                    print(f"🔐 Starting OAuth flow for: {Colors.GREEN}{channel_config['channel_name']}{Colors.RESET}")
+                    gmail = str(channel_config.get('gmail') or '').strip()
+                    account = f' ({gmail})' if gmail else ''
+                    print(f"🔐 Starting OAuth flow for: {Colors.GREEN}{channel_config['channel_name']}{account}{Colors.RESET}")
                     print(f"📝 When browser opens, SELECT THE CORRECT CHANNEL:")
                     print(f"   → Channel: {Colors.GREEN}{channel_config['channel_name']}{Colors.RESET}")
                     print(f"   → TikTok: @{channel_config.get('tiktok_username', 'N/A')}")

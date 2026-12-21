@@ -1062,8 +1062,9 @@ class TikTokYouTubeGUI:
         """Process log queue"""
         import re
 
-        names = {str(channel.get('channel_name') or '').strip()
-                 for channel in self.channels_config.values()}
+        names = {str(channel.get(field) or '').strip()
+                 for channel in self.channels_config.values()
+                 for field in ('channel_name', 'gmail')}
         names.discard('')
         channels = re.compile(r'(?<!\w)(?:' + '|'.join(
             re.escape(name) for name in sorted(names, key=len, reverse=True)) + r')(?!\w)') if names else None

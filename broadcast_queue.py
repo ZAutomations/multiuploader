@@ -469,7 +469,9 @@ class BroadcastQueue:
                         return
                     if data is None:data=video.read_bytes()
                     requested=self.channel_rows.get(identity,{}).get(video.stem,{}).get('schedual_time','')
-                    self.log(f'CHANNEL: {c.get("channel_name",identity)} | VIDEO: {video.name}')
+                    gmail = str(c.get('gmail') or '').strip()
+                    account = f' ({gmail})' if gmail else ''
+                    self.log(f'CHANNEL: {c.get("channel_name",identity)}{account} | VIDEO: {video.name}')
                     schedule=self.schedule(identity,requested)
                     entry['success'].pop(identity, None)
                     entry['pending'][identity]={'started':datetime.now().isoformat(),'schedule':schedule}
