@@ -143,6 +143,43 @@ class BroadcastGUI(StudioLayout, NicheMixin, TikTokYouTubeGUI):
                         if channel.get('enabled', True)}
         self.sync_tracking_channels(channels)
 
+    def reset_excel_upload_fields(self):
+        from local_workbook import UPLOAD_RESET_FIELDS, reset_upload_columns
+
+        title = 'Reset Excel Upload Fields'
+        if self.is_running or (self.automation_thread and self.automation_thread.is_alive()):
+            messagebox.showinfo(title, 'Wait until the active queue finishes.')
+            return
+        paths = {
+            Path(profile['excel_path']).expanduser().resolve()
+            for profile in self.niches.values()
+            if profile.get('tracking_mode') == 'excel' and profile.get('excel_path')
+        }
+        if not paths:
+            messagebox.showinfo(title, 'No Excel workbooks are configured.')
+            return
+        if not messagebox.askyesno(
+            title,
+            f'Clear {", ".join(UPLOAD_RESET_FIELDS)} in channel tabs '
+            f'across {len(paths)} configured Excel workbook(s)? Videos may upload again.',
+            icon='warning',
+        ):
+            return
+        cleared = 0
+        failures = []
+        for path in sorted(paths):
+            try:
+                count = reset_upload_columns(path)
+                cleared += count
+                self.log(f'Excel upload fields reset: {path.name} ({count} cells cleared)')
+            except Exception as error:
+                failures.append(f'{path.name}: {error}')
+        summary = f'Cleared {cleared} upload cells.'
+        if failures:
+            messagebox.showerror(title, summary + '\n\n' + '\n'.join(failures))
+        else:
+            messagebox.showinfo(title, summary)
+
     def sync_new_channel(self, channel_id):
         self.sync_tracking_channels({channel_id: self.channels_config[channel_id]})
 

@@ -76,6 +76,10 @@ class StudioLayout:
         self.tree.configure(height=6)
         self.studio_channel_canvas=self.studio_canvases['Overview']
         self.build_settings(self.studio_section_hosts['Settings'])
+        settings_content = self.studio_pages['Settings'][1]
+        tk.Button(settings_content, text='Reset Excel Upload Fields',
+                  command=self.reset_excel_upload_fields).pack(
+                      before=self.studio_section_hosts['Settings'], anchor='w', pady=(0, 10))
         if hasattr(self, 'open_mobile_dashboard'):
             tk.Button(self.studio_utilities_parent, text='Phone dashboard',
                       command=self.open_mobile_dashboard).pack(side='left', padx=5, pady=5)

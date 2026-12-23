@@ -107,7 +107,7 @@ class ResumeTests(unittest.TestCase):
             queue.channel_schedules['a']=[datetime(2020,1,1)]
             self.assertEqual(queue.schedule('a'),'15-Nov-2026 06:00 PM')
 
-    def test_rotation_takes_next_blank_row_in_each_channels_order(self):
+    def test_rotation_finishes_each_video_across_eligible_channels(self):
         for name in ('one', 'two', 'three'):
             (self.source / f'{name}.mp4').write_bytes(name.encode())
         queue = self.queue()
@@ -133,7 +133,7 @@ class ResumeTests(unittest.TestCase):
         queue.run(self.source, self.root / 'archive', self.channels)
         self.assertEqual(
             [(video, channel) for video, channel, _ in self.backend.calls],
-            [('one', 'a'), ('two', 'b'), ('two', 'a'), ('three', 'b')],
+            [('three', 'b'), ('one', 'a'), ('two', 'a'), ('two', 'b')],
         )
     def test_original_nonempty_status_skipped(self):
         class Sheet:

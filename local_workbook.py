@@ -11,6 +11,45 @@ from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils.cell import range_boundaries
 from gspread.exceptions import WorksheetNotFound
 
+UPLOAD_RESET_FIELDS = (
+    'yt_video_url', 'youtube_id', 'upload_time', 'schedual_time', 'status',
+    'thumbnail_status', 'error',
+)
+
+
+def reset_upload_columns(path):
+    book = LocalWorkbook(path, defer_open=True)
+    if not book.path.is_file():
+        raise FileNotFoundError(book.path)
+
+    def find_values(workbook):
+        cells = []
+        for sheet in workbook.worksheets:
+            if sheet.title.casefold() in {'videos', 'instructions', 'sample', 'upload limits'}:
+                continue
+            headers = {str(cell.value).strip().casefold(): cell.column for cell in sheet[1]}
+            if not {'video_id', 'youtube_id', 'upload_time', 'schedual_time', 'status'}.issubset(headers):
+                continue
+            for field in UPLOAD_RESET_FIELDS:
+                if field not in headers:
+                    continue
+                column = headers[field]
+                for row in sheet.iter_rows(min_row=2, min_col=column, max_col=column):
+                    if row[0].value not in (None, ''):
+                        cells.append(row[0])
+        return cells
+
+    with book.batch():
+        cells = book.operation(find_values)
+        if cells:
+            def clear_values(workbook):
+                for cell in cells:
+                    cell.value = None
+
+            book.operation(clear_values, write=True)
+    return len(cells)
+
+
 class LocalWorkbook:
     def __init__(self, path, *, defer_open=False):
         self.path=Path(path).expanduser().resolve()
